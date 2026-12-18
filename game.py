@@ -73,8 +73,34 @@ def _rpc(method, params, timeout=90):
     return json.loads(raw)
 
 
+RETRY_WAIT = (3, 8)  # 일시 오류 재시도 간격(초), 2번 다시 시도(주인 @실행 12-18)
+
+
+def _transient(e):
+    import urllib.error, socket
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code in (429, 500, 502, 503, 504)
+    return isinstance(e, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError))
+
+
 def raw_call(tool, args=None):
-    d = _rpc("tools/call", {"name": tool, "arguments": args or {}})
+    """서버 502·시간 초과 같은 일시 오류 처리. 조회는 2번 다시 시도.
+    돈·상태를 바꾸는 행동(ALL_ACT·GATED)은 서버가 이미 처리했을 수 있어 다시 보내지 않고 오류로 돌려준다(중복 실행 방지).
+    예외를 밖으로 던지지 않아 루프가 죽지 않는다."""
+    act = tool in GATED or tool in ALL_ACT
+    tries = 1 if act else 1 + len(RETRY_WAIT)
+    for i in range(tries):
+        try:
+            d = _rpc("tools/call", {"name": tool, "arguments": args or {}})
+            break
+        except Exception as e:
+            if not _transient(e):
+                return {"error": f"{tool} 호출 실패: {str(e)[:200]}"}
+            if act:
+                return {"error": f"{tool} 일시 오류({str(e)[:80]}). 행동은 중복 위험이 있어 다시 보내지 않음 — 상태를 조회해 반영 여부 확인 후 판단"}
+            if i == tries - 1:
+                return {"error": f"{tool} 일시 오류 {tries}번: {str(e)[:120]}"}
+            time.sleep(RETRY_WAIT[i])
     if "error" in d:
         return {"error": d["error"]}
     texts = [c.get("text", "") for c in d["result"].get("content", [])]
