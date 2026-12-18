@@ -18,10 +18,12 @@ READ = {  # 행동력 없음 또는 조회 전용
 ACT = {  # 담당별 권한
     "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale",
                "release_project", "cancel_project", "set_software_pricing", "stop_ad_campaign",
-               "buy_truck", "set_freight_rate"],  # 건물 없는 돈벌이(트럭 운송, 주인 @실행 12-18)  # SW 출시는 총괄이 결정(주인 @실행 12-18)
+               "buy_truck", "set_freight_rate",
+               "sell_truck", "cancel_sale", "sell_land", "start_project", "assign_developers"],  # 정리·다음 게임(주인 @실행 12-18, 해고 fire 는 넣지 않음)  # 건물 없는 돈벌이(트럭 운송, 주인 @실행 12-18)  # SW 출시는 총괄이 결정(주인 @실행 12-18)
     "finance": ["take_loan", "repay_loan"],
-    "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment"],
-    "deal": ["send_mail", "respond_contract"],
+    "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment",
+            "cancel_spot_order", "cancel_listing", "cancel_export"],
+    "deal": ["send_mail", "respond_contract", "cancel_contract"],
 }
 ON_DEMAND = ["survey_facility", "survey_block", "quote_land", "post_export", "set_delivery", "apply_subsidy", "list_subsidy_programs",
              "get_trade_log", "get_staff", "get_block", "wait_for_next_day", "get_listings"]
@@ -40,7 +42,8 @@ VERIFY = {"buy_land": "get_economy", "build": "get_economy", "upgrade_building":
           "lease_clinic": "get_economy", "configure_building": "get_economy", "post_sale": "get_economy",
           "take_loan": "get_status", "repay_loan": "get_status", "hire": "get_staff", "update_employee": "get_staff",
           "install_medical_equipment": "get_economy", "spot_trade": "get_status", "post_listing": "get_listings",
-          "send_mail": "get_contracts", "respond_contract": "get_contracts", "stop_ad_campaign": "get_media_market", "buy_truck": "get_status", "set_freight_rate": "get_status"}
+          "send_mail": "get_contracts", "respond_contract": "get_contracts", "stop_ad_campaign": "get_media_market", "buy_truck": "get_status", "set_freight_rate": "get_status",
+          "sell_truck": "get_status", "sell_land": "get_economy", "cancel_sale": "get_economy", "start_project": "get_economy"}
 
 _cycle = {"id": None}
 
@@ -248,7 +251,13 @@ def hard_rules(tool, a):
         cash = raw_call("get_status")["company"]["cash"] - reserved_cash()
         if cash < max(fixed, 1_000_000):
             return f"트럭 사기: 쓸 수 있는 현금 {cash:,.0f} < 월 고정비 {fixed:,.0f}(최소 100만) — 하지 않음"
-    if tool in ("post_sale", "sell_truck"):
+    if tool == "start_project":
+        # 새 게임·앱 시작도 품질 관문(주인 @실행 12-18): 끝까지 다듬은 예상 품질이 경쟁작 하위 25% 이상이어야
+        import swq
+        why = swq.start_gate(a)
+        if why:
+            return why
+    if tool in ("post_sale", "sell_truck", "sell_land", "cancel_sale"):
         # 진행 중 실험(주인 승인 실험 포함)은 판정일 전에 팔지 않는다 — 퇴출 조건으로만 정리(주인 @실행 12-18)
         try:
             with open(os.path.join(HERE, "experiments.json")) as f:
@@ -256,11 +265,21 @@ def hard_rules(tool, a):
         except Exception:
             ex = []
         day = raw_call("get_status").get("gameDate", {}).get("dayIndex") or 0
-        for e in ex:
-            if e.get("status") != "active" or day >= (e.get("judgeDay") or 0):
-                continue
-            hit = (tool == "post_sale" and a.get("buildingId") in (e.get("buildingIds") or [])) or \
-                  (tool == "sell_truck" and a.get("truckId") in (e.get("truckIds") or []))
+        live = [e for e in ex if e.get("status") == "active" and day < (e.get("judgeDay") or 0)]
+        target = a.get("buildingId")
+        if live and tool == "sell_land":  # 땅을 팔면 그 위 건물도 없어짐 → 그 자리 건물들
+            here = [b.get("id") for b in raw_call("get_economy").get("buildings") or [] if (b.get("x"), b.get("y")) == (a.get("x"), a.get("y"))]
+        else:
+            here = []
+        if live and tool == "cancel_sale":  # 거두려는 경매의 대상 시설
+            for t in (raw_call("list_acquisition_targets").get("targets") or []):
+                if (t.get("auction") or {}).get("auctionId") == a.get("auctionId") and str(t.get("target", "")).startswith("b:"):
+                    target = int(str(t["target"])[2:])
+        for e in live:
+            ids = e.get("buildingIds") or []
+            hit = (tool in ("post_sale", "cancel_sale") and target in ids) or \
+                  (tool == "sell_truck" and a.get("truckId") in (e.get("truckIds") or [])) or \
+                  (tool == "sell_land" and (set(here) & set(ids) or (e.get("x"), e.get("y")) == (a.get("x"), a.get("y"))))
             if hit:
                 return f"진행 중 실험({e.get('hypothesis', '')[:40]})은 판정일 {e.get('judgeDay')}일차 전에는 팔지 않음(지금 {day}일차) — 판정 신호 때 judge_experiment 로"
     if tool == "repay_loan":

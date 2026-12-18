@@ -122,3 +122,30 @@ def gate(project_id):
         save_hold(hold)
         return f"출시 품질 관문: {a['why']} → 총괄 판단으로 올림(세 안은 다음 상태 요약 sw 판단 항목). 세 안을 보고 다시 release_project 또는 cancel_project"
     return f"출시 품질 관문: {a['why']} → 아직 출시 안 함(자동 단계가 기준 되면 출시)"
+
+
+def start_gate(a):
+    """game.hard_rules 용: start_project 전에 그 스튜디오 숙련으로 끝까지 다듬은 예상 품질(qmax)이 경쟁작 하위 25% 이상인지.
+    못 미치면 막고 숫자(qmax, 하위25%·중앙값, 필요한 숙련)를 돌려준다. 업무용(enterprise)은 경쟁 품질 목록이 없어 통과."""
+    kind = a.get("kind") or "game"
+    if kind == "enterprise":
+        return None
+    m = game.raw_call("get_software_market")
+    rules = m.get("rules") or {}
+    pmax = rules.get("polishMax", 0.5)
+    eco = game.raw_call("get_economy")
+    studio = next((b for b in eco.get("buildings") or [] if b.get("id") == a.get("studioId")), None)
+    if not studio:
+        return None  # 서버가 판단(없는 스튜디오)
+    skill = ((studio.get("crew") or {}).get("skill")) or 30
+    tech = (game.raw_call("get_tech") or {}).get("npcBaseline") or 30
+    comp = [g.get("quality") for g in (m.get("games") if kind == "game" else m.get("apps")) or []
+            if g.get("quality") is not None and g.get("company") != ME]
+    p25, p50 = quantile(comp, 0.25), quantile(comp, 0.5)
+    qmax = predict_quality(rules, tech, skill, pmax * 100)
+    if p25 is None or qmax >= p25:
+        return None
+    w = (rules.get("quality") or {}).get("team", 0.3)
+    need = round(skill + (p25 - qmax) / w)
+    return (f"새 {kind} 시작 품질 관문: 스튜디오 {a.get('studioId')} 숙련 {skill}, 기술 {tech}로 끝까지 다듬어도 예상 {qmax:.1f} < 경쟁 하위25% {p25:.1f}"
+            f"(중앙값 {p50:.1f}). 숙련 약 {need} 까지 올린 뒤(configure_building trainingPerHead) 시작하거나 다른 사업으로")

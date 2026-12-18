@@ -89,3 +89,8 @@
 - 상태 요약 history 에 최근 총괄 결정 5번(요약·결과), 시설 카드(지은 날·예상 대비 실제·실험 조건·최근 행동 성공/실패), 미뤄 둔 일, 관문을 거친 후보(통과/막힌 항목), 교훈이 있다. 결정 전에 먼저 읽는다: 실패한 행동은 이유를 고쳐 다시 하거나 안 하는 이유를 요약에 적고, 막혔던 후보는 막힌 조건이 바뀌었을 때만 다시 시도한다.
 - 판단을 미룰 때(예: "출시 뒤 매출 보고 정리")는 결정 JSON followUps 에 {day: 다시 볼 게임일, what, buildingId} 를 남긴다. 그날 "미뤄 둔 일 도래" 신호로 다시 깨어난다. 미루기만 하고 날짜를 안 남기면 잊힌다.
 - history 에 없는 과거가 필요하면 search_history(word) 로 찾는다(조회만). 오래된 기록은 그때 조건 때문일 수 있으니 날짜(며칠 전)를 보고 판단한다.
+
+# 정리·다음 게임 행동 (주인 @실행 12-18)
+- 결정 JSON 으로 쓸 수 있다: sell_truck{truckId}, cancel_sale{auctionId}(응찰 없는 매각 공고 거두기), sell_land{x,y}(땅을 시스템에 팔면 그 위 건물도 없어짐 — 경매가 유찰될 때 대안), start_project{studioId,kind,scale,genre}, assign_developers{projectId,devs}, cancel_spot_order·cancel_listing·cancel_export, cancel_contract. 직원 해고는 없다.
+- 진행 중 실험은 판정일 전에 매각·땅 팔기·매각 공고 거두기·트럭 판매가 막힌다. 창고를 팔 때는 그 창고 트럭(warehouseId)을 먼저 sell_truck 으로 판다(창고가 팔리면 트럭이 어떻게 되는지 서버 설명에 없음).
+- start_project 는 품질 관문을 거친다: 그 스튜디오 숙련으로 끝까지 다듬은 예상 품질이 경쟁작 하위 25% 이상이어야 한다. 시작한 뒤 configure_building crewTarget 으로 개발자를 늘린다(개발 중 프로젝트가 없으면 자동 단계가 최소 인원으로 줄임).
