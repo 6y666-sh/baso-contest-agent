@@ -107,8 +107,13 @@ def main():
     dec = r.get("structured_output") or parse_json(r.get("result") or "")
     import executor
     done = executor.run(dec.get("decisions") or [], cid)
-    game.log({"type": "decision", "role": "chief", "summary": str(dec.get("summary"))[:1500], "decisions": dec.get("decisions"),
+    game.log({"type": "decision", "role": "chief", "day": s["day"], "summary": str(dec.get("summary"))[:1500], "decisions": dec.get("decisions"), "followUps": dec.get("followUps"),
               "executed": done, "rolesCalled": roles})
+    try:  # 미뤄 둔 일(주인 @실행 12-18): 그날이 오면 신호로 다시 올라옴
+        import memory
+        memory.add_followups(dec.get("followUps"), s["day"], dry=DRY)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "chief", "note": f"미뤄 둔 일 기록 실패: {str(e)[:150]}"})
     if dec.get("lesson") and not DRY:
         try:
             import strategy

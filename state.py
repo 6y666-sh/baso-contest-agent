@@ -113,6 +113,11 @@ def build(prev=None):
         s["labor"] = labor.brief()
     except Exception as e:
         game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"노동시장 감시 오류: {str(e)[:200]}"})
+    try:  # 미뤄 둔 일 기한 도래(주인 @실행 12-18)
+        import memory
+        sig += memory.followup_signals(s["day"])
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"미뤄 둔 일 감시 오류: {str(e)[:200]}"})
     w = (s.get("cashForecast") or {}).get("warning")
     if w:
         sig.append("현금 예측 경고: " + w)
@@ -149,6 +154,11 @@ def build(prev=None):
         s["scores"] = scorer.brief()
     except Exception:
         pass
+    try:  # 과거 기록(주인 @실행 12-18): 결정 일지·시설 카드·후보 이력·교훈, 6,000자 한도
+        import memory
+        s["history"] = memory.build(s["day"], ((s.get("strategy") or {}).get("lessons")), eco)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"과거 기록 오류: {str(e)[:200]}"})
     try:  # 일 없는 인건비(주인 @실행 12-18): 자동 단계가 줄이지만 남은 게 있으면 총괄도 본다
         import idle
         s["idle"] = idle.scan(s.get("day") or 0, game.raw_call("get_economy"), idle.saved_state(), count=False)

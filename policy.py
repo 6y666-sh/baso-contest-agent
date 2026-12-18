@@ -108,6 +108,9 @@ def execute(role, name, args):
         return game.invest_with_gate(args, dry=True) if role == "chief" else {"error": "관문 시험은 총괄만"}
     if name == "judge_experiment":
         return {"error": "판정은 결정 JSON 의 decisions 로(실행기가 기록)"}
+    if name == "search_history":  # 과거 기록 검색(조회만, 주인 @실행 12-18)
+        import memory
+        return memory.search(str(args.get("word") or ""), args.get("limit") or 20) if args.get("word") else {"error": "word 가 필요"}
     if name == "ad_check":
         import ads
         return ads.ad_with_gate(args, dry=True) if role == "chief" else {"error": "광고 관문 시험은 총괄만"}
@@ -151,6 +154,12 @@ AD_CHECK_TOOL = {"name": "ad_check",
                                       "why": {"type": "string"}}}}
 
 
+SEARCH_TOOL = {"name": "search_history",
+               "description": "지난 로그 검색(조회만): 시설 id·품목·도구 이름 같은 단어로 과거 결정·차단·오류·교훈을 한국어 한 줄씩(최근 limit 개, 최대 30). 상태 요약 history 에 없는 과거가 필요할 때만.",
+               "input_schema": {"type": "object", "required": ["word"],
+                                "properties": {"word": {"type": "string"}, "limit": {"type": "integer"}}}}
+
+
 def tools_for(role):
     """그 담당이 볼 수 있는 도구 정의(Anthropic/MCP 형식). 총괄은 invest_with_gate 포함."""
     names = CHIEF_TOOLS if role == "chief" else sorted(set(ROLE_TOOLS[role]))
@@ -158,6 +167,7 @@ def tools_for(role):
     if role == "chief":
         out.append(GATE_CHECK_TOOL)
         out.append(AD_CHECK_TOOL)
+        out.append(SEARCH_TOOL)
     return out
 
 
@@ -213,10 +223,13 @@ FINANCE_SCHEMA = {"type": "object", "additionalProperties": False,
                                                                       "properties": {"loanId": {"type": "integer"}, "rate": {"type": "number"}, "amount": {"type": "number"}}}},
                                  "notes": {"type": "string", "description": "한 줄"}}}
 
-CHIEF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decisions", "summary", "lesson"],
+CHIEF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decisions", "summary", "lesson", "followUps"],
                 "properties": {
                     "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 광고는 tool=ad_with_gate(args=ad_check 와 같은 요청), 실험 판정은 judge_experiment, 본사 직원 부서 목표는 set_staff_plan(args={targets:{부서:인원}, why}), 그 밖엔 게임 행동 도구 이름",
                                   "items": {"type": "object", "additionalProperties": False, "required": ["tool", "args", "why"],
                                             "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "why": {"type": "string"}}}},
                     "summary": {"type": "string", "description": "결정 요약 한 단락(숫자 근거, 고르지 않은 큰 후보는 이유)"},
-                    "lesson": {"type": "string", "description": "배운 것 한 줄(없으면 빈 문자열)"}}}
+                    "lesson": {"type": "string", "description": "배운 것 한 줄(없으면 빈 문자열)"},
+                    "followUps": {"type": "array", "description": "미루는 판단(예: 출시 뒤 매출 보고 정리 판단)은 다시 볼 게임일과 함께. 그날 신호로 다시 올라옴. 없으면 []",
+                                  "items": {"type": "object", "additionalProperties": False, "required": ["day", "what"],
+                                            "properties": {"day": {"type": "integer"}, "what": {"type": "string"}, "buildingId": {"type": "integer"}}}}}}
