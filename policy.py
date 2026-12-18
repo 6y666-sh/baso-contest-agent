@@ -42,7 +42,7 @@ GATE_TOOL = {"name": "invest_with_gate",
              "description": "새 땅 매입·건설·증설·의원 임차를 룰북 v3.8 관문(인력·대출 영향·시세 흐름·판로/경쟁·최근 소식)을 거쳐 실행한다. "
                             "하나라도 불통과면 실행하지 않고 사유를 돌려준다. 의원·병원처럼 정부 고정 수가인 의료는 item 대신 fixedPrice: true 를 넣는다(시세 항목).",
              "input_schema": {"type": "object", "properties": {
-                 "tool": {"type": "string", "enum": sorted(game.GATED)}, "args": {"type": "object"},
+                 "tool": {"type": "string", "enum": sorted(game.GATED)}, "args": {"type": "object", "description": "실제 게임 도구 인자. lease_clinic 은 hostId(상가 건물 id)·specialty·size 필수"},
                  "job": {"type": "string", "description": "필요 인력 직군 키(doctor, specialist, mining, production, primary, retail ...)"},
                  "heads": {"type": "integer"}, "item": {"type": "string", "description": "판매 품목 키"},
                  "itemName": {"type": "string"}, "fixedPrice": {"type": "boolean"},
