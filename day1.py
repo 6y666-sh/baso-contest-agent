@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""첫날 선점 스캔(LLM 0토큰, 1~2분): 빈 매장지를 품질×시세로 줄 세우고, 의료 공급 0 진료과와 인력 상황을 뽑아
+"""첫날 시장 스캔(LLM 0토큰, 정보만 모음 — 무엇을 할지는 총괄이 판단): 빈 매장지를 품질×시세로 줄 세우고, 의료 공급 0 진료과와 인력 상황을 뽑아
 state.json 의 day1 에 넣는다. 총괄은 첫 점검에서 이 목록부터 invest_with_gate 로 잡는다.
 사용: python3 day1.py"""
 import sys, os, json
@@ -30,7 +30,7 @@ def main():
         ratio = m.get("ratio")
         h = m.get("history") or []
         trend = (h[-1][1] - h[0][1]) / h[0][1] if len(h) > 1 and h[0][1] else None
-        # 품질이 판매가를 정한다(연습 시즌 회사 40: q84 원유가 시장가 2.5배). 시세 0.9배 미만은 뒤로.
+        # 품질이 높을수록 판매 단가가 높다(시장 원리). 시세 0.9배 미만은 뒤로.
         score = d["quality"] / 100 * (m.get("spotSell") or 0) * (1 if (ratio or 0) >= 0.9 else 0.3)
         cands.append({**d, "block": block_of(d["x"], d["y"]), "owner": owner, "priceRatio": ratio,
                       "trend14d": round(trend, 3) if trend is not None else None,

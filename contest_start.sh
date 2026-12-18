@@ -17,8 +17,6 @@ for f in state.json health.json heartbeat.json sellstate.json apsweep_state.json
 done
 [ -f repair.pid ] && kill "$(cat repair.pid)" 2>/dev/null && sleep 3 || true
 python3 day1.py | head -c 1500; echo
-# 선점 대본(LLM 0): 관문·회수 관문 통과한 매장지를 점수순으로 소형 선점
-python3 preempt.py | head -c 2000; echo
 # caffeinate: 화면·시스템·디스크 잠자기 막기(전원 연결 필수). 수리 담당이 loop.py 를 띄우고 첫 점검을 바로 돈다
 nohup caffeinate -dimsu python3 repair.py > repair.out 2>&1 &
 sleep 2

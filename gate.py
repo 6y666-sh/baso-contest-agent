@@ -85,8 +85,6 @@ INSTANT_LOSS = 0.07
 DEP_PER_YEAR = 0.14
 HAIRCUT = {'formula': 0.7, 'comparable': 0.8, 'actual': 0.85}  # 추정 근거별 보수 계수
 PAYBACK_MARGIN = 0.5  # 기대 이득 >= 깎이는 가치 x 0.5
-PREEMPT_MARGIN = 0.0  # 선점 단계(첫 3게임일)의 품질 70+ 매장지는 기대 이득 > 0 이면 통과(보수 계수 0.7 이 이미 실측에 맞춤). 주인 확인 대기
-PREEMPT_QUALITY = 70
 UPGRADE_OK = ('mine', 'oilwell', 'retail')  # 증설은 도구 설명대로 광산·유정·상점만(발전소 등 즉시 대형은 허점 의심 L-15)
 SMALL_MINE_DAILY_VALUE = 20000  # 소형 광산·유정 하루 산출 가치(자원 무관 약 2만 달러, 215일차 관찰)
 
@@ -147,23 +145,12 @@ def payback(req, total, rep):
     loss = total * INSTANT_LOSS + total * DEP_PER_YEAR * max(left, 0) / 365
     earn_months = max(0, left - ramp) / 30
     gain = eff * earn_months - loss
-    margin = PAYBACK_MARGIN
-    try:
-        phase = json.load(open(os.path.join(game.HERE, 'state.json'))).get('phase')
-    except Exception:
-        phase = None
-    q = req.get('quality')
-    if phase == '선점' and tool == 'build' and a.get('type') in ('mine', 'oilwell') and q is None:
-        deps = call('get_map_overview').get('deposits') or []
-        near = [d for d in deps if max(abs(d[2] - a.get('x', -99)), abs(d[3] - a.get('y', -99))) <= 3]
-        q = max((d[5] for d in near), default=0)
-    if phase == '선점' and tool == 'build' and a.get('type') in ('mine', 'oilwell') and (q or 0) >= PREEMPT_QUALITY:
-        margin = PREEMPT_MARGIN
-    ok = gain > margin * loss
+    margin = PAYBACK_MARGIN  # 단계별 특례 없음(대본 금지, 주인 12-18)
+    ok = gain >= margin * loss
     pay_days = (loss / eff * 30 + ramp) if eff > 0 else 9999
     note = (f'월 순이익 추정 {mp:,.0f}({basis}, x{HAIRCUT.get(basis, 0.7)}={eff:,.0f}) x 버는 기간 {earn_months:.1f}달'
             f'(남은 {left}일 - 준비 {ramp}일) - 깎이는 가치 {loss:,.0f}(즉시 {INSTANT_LOSS:.0%}+감가) = 기대 이득 {gain:,.0f} '
-            f'(기준 {margin * loss:,.0f}' + (', 선점 기준' if margin != PAYBACK_MARGIN else '') + f'), 가치 회수 약 {pay_days:.0f}일')
+            f'(기준 {margin * loss:,.0f}), 가치 회수 약 {pay_days:.0f}일')
     return ok, note, round(gain / total, 4) if total else 0
 
 
