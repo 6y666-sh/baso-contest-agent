@@ -9,7 +9,8 @@ DRY = os.environ.get("AGENT_DRY") == "1"
 ROLE_PROMPT = {
     "invest": "너는 투자 담당이다. 상태 요약을 보고 지금 지을 투자 후보(매장지·시설·증설·매각)를 찾는다. 방향과 블루오션 실험안은 신사업 부서의 전략 메모(state.strategy)를 먼저 보고, 실험안은 관문용 숫자(자리·총액·monthlyProfit·experiment)로 구체화한다. "
               "그날 시세(get_market, 60일 추세), 경쟁 수, 판로, 인력, 총투자비, 회수 계산을 근거로 붙인다. 관문을 못 넘을 후보는 내지 않는다. 후보마다 monthlyProfit·profitBasis 를 붙이고, 큰 후보가 없으면 작은 후보(월 순이익순)를 낸다. 손실 추정 후보는 내지 않는다.",
-    "finance": "너는 재무 담당이다. 30일 현금 예측, 대출(금리 높은 순 상환 후보, 새 대출 여력), 월 정산 대비를 본다. 숫자로만 말한다.",
+    "finance": "너는 재무 담당이다. 30일 현금 예측, 생존선, 대출(금리 높은 순 상환 후보, 새 대출 여력), 월 정산(세금 포함) 대비를 숫자 칸에만 채운다. "
+               "투자·시설 후보는 내지 않는다(투자 담당 일).",
     "ops": "너는 운영·인사 담당이다. 판매·장비 매수·인사·행동력 소진은 자동 단계가 매일 한다. 너는 그 결과(체결률, 시설별 손익 순위, 멈춘 자동 작업)를 보고 바꿀 것(판매 배수 범위, 생산 조정, 적자 시설 처리)을 제안한다. "
            "현금 5% 안의 운영 행동(현물 주문, 매물, 채용, 장비 설치)은 직접 실행해도 된다. 실행한 것은 done 에 적는다.",
     "deal": "너는 대외 담당이다. 받은 메일·계약 제안을 읽고, NPC 현물 사는 값과 파는 값 사이 가격으로 직거래할 상대를 찾는다. "
@@ -95,8 +96,12 @@ def judge_experiment(args):
 
 
 def execute(role, name, args):
+    if name == "gate_check":
+        return game.invest_with_gate(args, dry=True) if role == "chief" else {"error": "관문 시험은 총괄만"}
     if name == "judge_experiment":
-        return judge_experiment(args) if role == "chief" else {"error": "판정은 총괄만"}
+        return {"error": "판정은 결정 JSON 의 decisions 로(실행기가 기록)"}
+    if role == "chief" and name in game.ALL_ACT:
+        return {"error": f"총괄은 결정만 한다: {name} 은 결정 JSON 의 decisions 에 넣으면 실행기가 실행"}
     if role == "repair":
         return {"error": "수리 담당은 게임 도구를 쓸 수 없습니다"}
     if name == "invest_with_gate":
@@ -114,7 +119,11 @@ def execute(role, name, args):
 
 
 
-CHIEF_TOOLS = sorted((set(game.ALL_READ) | set(game.ALL_ACT)) - game.GATED)
+# 총괄은 결정만(주인 @실행 12-18): 조회 도구 + 관문 시험(gate_check)만 들고, 행동은 결정 JSON 으로 내면 실행기(executor.py)가 한다
+CHIEF_TOOLS = sorted(set(game.ALL_READ) | {"quote_land", "get_block", "get_listings", "get_trade_log", "get_staff", "list_subsidy_programs"})
+GATE_CHECK_TOOL = dict(GATE_TOOL, name="gate_check",
+                       description="관문 시험만(실행 안 함): invest_with_gate 와 같은 요청으로 통과 여부·항목별 사유·score 를 돌려준다. "
+                                   "통과한 것을 결정 JSON 의 decisions 에 tool=invest_with_gate 로 넣으면 실행기가 관문을 다시 거쳐 실행한다.")
 
 
 def tools_for(role):
@@ -122,8 +131,7 @@ def tools_for(role):
     names = CHIEF_TOOLS if role == "chief" else sorted(set(ROLE_TOOLS[role]))
     out = game.tool_schemas(names)
     if role == "chief":
-        out.append(GATE_TOOL)
-        out.append(JUDGE_TOOL)
+        out.append(GATE_CHECK_TOOL)
     return out
 
 
@@ -152,3 +160,21 @@ STRATEGY_SCHEMA = {"type": "object", "additionalProperties": False,
                                           "why": {"type": "string"}}}},
                        "watch": {"type": "array", "items": {"type": "string"}, "maxItems": 5, "description": "지켜볼 사건·시세·신호"},
                        "lessons": {"type": "array", "items": {"type": "string"}, "maxItems": 10, "description": "이전 교훈 정리본(중복 합치기)"}}}
+
+
+FINANCE_SCHEMA = {"type": "object", "additionalProperties": False,
+                  "required": ["cash", "cash30dForecast", "survivalLine", "monthlyFixed", "nextSettlementDue", "loanRoom", "newLoanOk", "repay", "notes"],
+                  "properties": {"cash": {"type": "number"}, "cash30dForecast": {"type": "number"}, "survivalLine": {"type": "number"},
+                                 "monthlyFixed": {"type": "number"}, "nextSettlementDue": {"type": "number", "description": "다음 월 정산·세금 예상액"},
+                                 "loanRoom": {"type": "number"}, "newLoanOk": {"type": "boolean"},
+                                 "repay": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["loanId", "rate", "amount"],
+                                                                      "properties": {"loanId": {"type": "integer"}, "rate": {"type": "number"}, "amount": {"type": "number"}}}},
+                                 "notes": {"type": "string", "description": "한 줄"}}}
+
+CHIEF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decisions", "summary", "lesson"],
+                "properties": {
+                    "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 실험 판정은 judge_experiment, 그 밖엔 게임 행동 도구 이름",
+                                  "items": {"type": "object", "additionalProperties": False, "required": ["tool", "args", "why"],
+                                            "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "why": {"type": "string"}}}},
+                    "summary": {"type": "string", "description": "결정 요약 한 단락(숫자 근거, 고르지 않은 큰 후보는 이유)"},
+                    "lesson": {"type": "string", "description": "배운 것 한 줄(없으면 빈 문자열)"}}}

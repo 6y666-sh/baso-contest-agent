@@ -64,6 +64,7 @@ def build(prev=None):
     mail = game.raw_call("get_mail", {"unreadOnly": True, "limit": 10})
     n_unread = len(mail.get("mails", mail.get("mail", []))) if isinstance(mail, dict) else 0
     if n_unread: sig.append(f"안 읽은 메일 {n_unread}건(계약 제안 가능)")
+    if os.path.exists(os.path.join(game.HERE, "pending_deal.json")): sig.append("대외 제안 대기(메일 응답)")
     try:
         import health
         sig += health.signals()  # 자동 작업 멈춤, 판매 체결률 저하
@@ -99,7 +100,7 @@ def build(prev=None):
         s["experiments"] = [{k: e.get(k) for k in ("x", "y", "type", "item", "total", "successMetric", "judgeDay", "status")} for e in ex][-6:]
     except Exception:
         pass
-    for k in ("doNotTouch", "day1", "cycleNo"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
+    for k in ("doNotTouch", "day1", "cycleNo", "lastExecution"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
         if prev and k in prev:
             s[k] = prev[k]
     return s

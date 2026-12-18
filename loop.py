@@ -47,6 +47,38 @@ def step(name, script, day, timeout):
                   "note": f"{name} 실패: {str(e)[:250]}" + (" → 3연속, 3일 멈춤" if stopped else "")})
 
 
+# 총괄을 깨우는 신호는 돈이 걸린 것만(주인 @실행 12-18). 메일은 대외 담당만 단독으로.
+CHIEF_WORDS = ("현금", "적자", "월 정산", "손절", "실험 판정", "멈춤", "대외 제안", "출시")
+BG = {}  # 이름 -> (Popen, 시작 시각)
+
+
+def bg_running(name):
+    p = BG.get(name)
+    if not p:
+        return False
+    if p[0].poll() is None:
+        if time.time() - p[1] > AGENT_TIMEOUT:
+            p[0].kill()
+            game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"{name} 시간 초과로 종료"})
+            return False
+        return True
+    if p[0].returncode != 0:
+        try:
+            import health
+            health.fail(name, f"exit {p[0].returncode}", None)
+        except Exception:
+            pass
+    BG.pop(name, None)
+    return False
+
+
+def bg_start(name, args):
+    """총괄 점검·대외 단독을 뒤에서 띄운다(루프는 판매·행동력 소진을 제때 계속)."""
+    BG[name] = (subprocess.Popen([sys.executable, os.path.join(game.HERE, "agent.py")] + args,
+                                 stdout=open(os.path.join(game.HERE, "logs", f"{name}.out"), "a"), stderr=subprocess.STDOUT), time.time())
+    game.log({"type": "observation", "role": "auto", "note": f"{name} 시작(뒤에서)"})
+
+
 STRATEGY_EVERY = 15  # 게임일(실제 약 30분)
 
 
@@ -67,6 +99,7 @@ def strategy_due(s):
 def main():
     no_llm = "--no-llm" in sys.argv
     last_check = -999
+    last_money = []
     last_report = time.time()
     while True:
         if state.CONTEST_END and time.time() >= float(state.CONTEST_END):
@@ -90,15 +123,19 @@ def main():
                 game.log({"type": "observation", "role": "auto", "note": "신사업 부서 시작", "day": day})
             except Exception as e:
                 game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"신사업 부서 시작 실패: {str(e)[:200]}"})
-        if s.get("phase") != "선점":  # 선점 단계에선 자리 잡기가 판매보다 급해서 총괄을 먼저
-            step("daily", "daily.py", day, 180)
-        # 선점 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다(초반 속도 집중)
+        step("daily", "daily.py", day, 180)
+        # 첫 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다. 돈이 걸린 신호면 바로(총괄 점검은 뒤에서, 겹치지 않게)
         every = 1 if s.get("phase") == "선점" else FIRST_PHASE_EVERY if day - s["startDay"] < 15 else CHECK_EVERY_DAYS
-        if not no_llm and (s["signals"] or day - last_check >= every):
-            step("agent", "agent.py", day, AGENT_TIMEOUT)
+        sig = " ".join(s["signals"] or [])
+        money = sorted(x for x in (s["signals"] or []) if any(w in x for w in CHIEF_WORDS))
+        new_money = [x for x in money if x not in last_money]  # 같은 신호가 며칠 이어져도 한 번만 깨움
+        if not no_llm and not bg_running("agent") and (new_money or day - last_check >= every):
+            bg_start("agent", [])
             last_check = day
-        if s.get("phase") == "선점":
-            step("daily", "daily.py", day, 180)
+            last_money = money
+        if not no_llm and "메일" in sig and not bg_running("deal") and not bg_running("agent") \
+                and not os.path.exists(os.path.join(game.HERE, "pending_deal.json")):
+            bg_start("deal", ["--deal-only"])
         # 하루 마감 직전까지 기다렸다가 남은 행동력 소진
         g = {}
         try:
