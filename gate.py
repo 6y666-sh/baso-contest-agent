@@ -310,6 +310,36 @@ def run(req, dry=False):
             d = min(near, key=lambda d: max(abs(d[2] - a['x']), abs(d[3] - a['y'])))
             res['quality'] = (d[5] >= 50, f"매장지 {d[0]} ({d[2]},{d[3]}) 품질 {d[5]}, 매장량 {d[6]} (기준 50 이상)")
 
+    # 12. 새 제조법 실측 근거(L-20, 주인 @실행 12-18): 공장·스튜디오는 기술 점수 문턱과 경쟁사 실제 산출을 먼저 본다.
+    #     실측 근거(문턱 확인 + 같은 제조법을 돌리는 시설의 실제 산출)가 없으면 실험 등급 한도 안에서만.
+    if req.get('tool') == 'build' and a.get('type') in TECH_TYPES:
+        rec = req.get('recipe')
+        te = req.get('techEvidence') or {}
+        if a.get('type') == 'studio' and rec in SW_KINDS:
+            res['tech'] = (True, f'SW 프로젝트({rec}) 스튜디오: 제조법 기술 문턱 대상 아님(품질은 개발자·다듬기)')
+        elif not rec:
+            res['tech'] = (False, f"{a.get('type')} 은 recipe(만들 제조법, 스튜디오 SW 면 game|app|enterprise) 필요 — 기술 문턱·실측 확인 없이 차단(L-20)")
+        else:
+            t = call('get_tech')
+            score = next((x.get('score') for x in (t.get('scores') or []) if x.get('recipe') == rec), None)
+            score = score if score is not None else t.get('npcBaseline')
+            own = [b for b in (call('get_economy').get('buildings') or [])
+                   if b.get('recipe') == rec and ((b.get('crew') or {}).get('actual') or 0) > 0]
+            thr, out = te.get('threshold'), te.get('competitorDailyOutput')
+            why = []
+            if thr is not None and score is not None and score < thr:
+                why.append(f'기술 점수 {score} < 문턱 {thr}')
+            evidence = bool(own) or (thr is not None and out)
+            note = (f"제조법 {rec}: 우리 기술 {score}, 문턱 {thr if thr is not None else '모름'}, "
+                    f"경쟁 실측 {te.get('competitorFacility') or '-'} 하루 {out if out else '없음'}"
+                    + (f', 우리 가동 시설 {len(own)}곳' if own else ''))
+            if why:
+                res['tech'] = (False, note + ' — ' + '; '.join(why))
+            elif not evidence and not req.get('experiment'):
+                res['tech'] = (False, note + ' — 실측 근거 없음: 실험 등급(experiment)으로만 진행(L-20)')
+            else:
+                res['tech'] = (True, note + ('' if evidence else ' — 실측 근거 없어 실험 등급 한도로 진행'))
+
     # 11. 블루오션 실험 등급
     exp = req.get('experiment')
     if exp:
@@ -354,6 +384,8 @@ def run(req, dry=False):
     return out
 
 
+SW_KINDS = ('game', 'app', 'enterprise')
+TECH_TYPES = ('factory', 'studio')  # 제조법·기술 점수가 산출·품질을 정하는 시설(L-20)
 RAMP = {'small': 30, 'medium': 60, 'large': 90}
 
 
