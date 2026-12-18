@@ -122,9 +122,13 @@ def days_left():
     return call('get_status').get('season', {}).get('fullDaysLeft') or 0
 
 
-def payback(req, total, rep):
-    """(통과, 설명, 점수). 점수 = 기대 이득 / 총액 (후보 줄 세우기용)."""
+def payback(req, total, rep, cash=None):
+    """(통과, 설명, 점수). 점수 = 기대 이득 / 총액 (후보 줄 세우기용).
+    소액 사업(실패 매각 손실이 현금 15% 이내)은 50% 여유 없이 '번 돈 > 깎이는 가치'(기대 이득 > 0)면 통과(주인 @실행 12-18:
+    소액이라도 수익 나면 한다). 깎이는 가치(즉시 7% + 연 14% 감가)를 넘는 선은 그대로 — 그 밑이면 기업 가치가 준다."""
     tool, a = req.get('tool'), req.get('args', {})
+    if req.get('monthlyProfit') is None and req.get('revenueMonthly') is not None and req.get('costMonthly') is not None:
+        req['monthlyProfit'] = req['revenueMonthly'] - req['costMonthly']  # 계산식(매출 - 운영비)
     mp = req.get('monthlyProfit')
     if mp is None and req.get('annualProfit'):
         mp = req['annualProfit'] / 12
@@ -158,12 +162,13 @@ def payback(req, total, rep):
     loss = total * INSTANT_LOSS + total * DEP_PER_YEAR * max(left, 0) / 365
     earn_months = max(0, left - ramp) / 30
     gain = eff * earn_months - loss
-    margin = 0.0 if req.get('experiment') else PAYBACK_MARGIN  # 실험은 기대 이득 > 0 + 최악 손실 한도(experiment 항목)로 판정
+    small = cash is not None and total * (1 - EXP_RECOVERY) <= EXP_LOSS_EACH * cash
+    margin = 0.0 if (req.get('experiment') or small) else PAYBACK_MARGIN  # 실험·소액은 기대 이득 > 0, 큰 사업은 50% 여유
     ok = gain > 0 if margin == 0 else gain >= margin * loss
     pay_days = (loss / eff * 30 + ramp) if eff > 0 else 9999
     note = (f'월 순이익 추정 {mp:,.0f}({basis}, x{HAIRCUT.get(basis, 0.7)}={eff:,.0f}) x 버는 기간 {earn_months:.1f}달'
             f'(남은 {left}일 - 준비 {ramp}일) - 깎이는 가치 {loss:,.0f}(즉시 {INSTANT_LOSS:.0%}+감가) = 기대 이득 {gain:,.0f} '
-            f'(기준 {margin * loss:,.0f}), 가치 회수 약 {pay_days:.0f}일')
+            f'(기준 {margin * loss:,.0f}{", 소액이라 번 돈 > 깎이는 가치면 통과" if small and not req.get("experiment") else ""}), 가치 회수 약 {pay_days:.0f}일')
     return ok, note, round(gain / total, 4) if total else 0
 
 
@@ -325,7 +330,7 @@ def run(req, dry=False):
             res['payback'] = (okp, f'임차: 추정 월 순이익 {mp:,.0f}' + ('' if okp else ' <= 0 — 손실 사업 금지'))
             score = mp * 12 / tot if tot else 1
         else:
-            okp, notep, score = payback(req, tot, rep)
+            okp, notep, score = payback(req, tot, rep, cash)
             res['payback'] = (okp, notep)
         req['_score'] = score
 

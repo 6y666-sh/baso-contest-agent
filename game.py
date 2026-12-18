@@ -17,7 +17,8 @@ READ = {  # 행동력 없음 또는 조회 전용
 }
 ACT = {  # 담당별 권한
     "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale",
-               "release_project", "cancel_project", "set_software_pricing", "stop_ad_campaign"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
+               "release_project", "cancel_project", "set_software_pricing", "stop_ad_campaign",
+               "buy_truck", "set_freight_rate"],  # 건물 없는 돈벌이(트럭 운송, 주인 @실행 12-18)  # SW 출시는 총괄이 결정(주인 @실행 12-18)
     "finance": ["take_loan", "repay_loan"],
     "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment"],
     "deal": ["send_mail", "respond_contract"],
@@ -39,7 +40,7 @@ VERIFY = {"buy_land": "get_economy", "build": "get_economy", "upgrade_building":
           "lease_clinic": "get_economy", "configure_building": "get_economy", "post_sale": "get_economy",
           "take_loan": "get_status", "repay_loan": "get_status", "hire": "get_staff", "update_employee": "get_staff",
           "install_medical_equipment": "get_economy", "spot_trade": "get_status", "post_listing": "get_listings",
-          "send_mail": "get_contracts", "respond_contract": "get_contracts", "stop_ad_campaign": "get_media_market"}
+          "send_mail": "get_contracts", "respond_contract": "get_contracts", "stop_ad_campaign": "get_media_market", "buy_truck": "get_status", "set_freight_rate": "get_status"}
 
 _cycle = {"id": None}
 
@@ -229,6 +230,18 @@ def hard_rules(tool, a):
             return f"{a.get('item')} 시장가를 못 읽어 매도 호가를 확인할 수 없음 → 하지 않음"
         if a["limitPrice"] > p * 1.2 + 1e-9:
             return f"매도 호가 {a['limitPrice']} 가 시장가 {p} 의 1.2배 초과(허점 금지 규칙) → 거절"
+    if tool == "set_freight_rate" and a.get("rate") is not None and not (0.5 <= float(a["rate"]) <= 1.0):
+        return f"운임 배율 {a['rate']} — 기본 운임보다 싸야 배정되고 0.5배 밑은 손해 위험: 0.5~1.0 안에서만"
+    if tool == "buy_truck":
+        # 트럭은 건물 없는 투자지만 감가된다: 한 번에 한 대, 쓸 수 있는 현금이 월 고정비 이상 남을 때만
+        try:
+            import state as _st
+            fixed = _st.monthly_fixed(raw_call("get_company_report"))
+        except Exception:
+            fixed = 0
+        cash = raw_call("get_status")["company"]["cash"] - reserved_cash()
+        if cash < max(fixed, 1_000_000):
+            return f"트럭 사기: 쓸 수 있는 현금 {cash:,.0f} < 월 고정비 {fixed:,.0f}(최소 100만) — 하지 않음"
     if tool in ("post_sale", "sell_truck"):
         # 진행 중 실험(주인 승인 실험 포함)은 판정일 전에 팔지 않는다 — 퇴출 조건으로만 정리(주인 @실행 12-18)
         try:

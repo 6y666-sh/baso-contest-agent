@@ -147,6 +147,15 @@ def enforce(out, table, job_of, lstat, cash):
             continue
         t = c.get("facilityType")
         row = ((table.get(t) or {}).get("options") or [None])[0]
+        # 계산식: 월 이익 = 매출 - 운영비. 적자로 거절하려면 계산식과 출처(우리·경쟁 실측·규칙표)가 있어야 함(주인 @실행 12-18)
+        rev, cst = c.get("revenueMonthlyEst"), c.get("costMonthlyEst")
+        if rev is not None and cst is not None:
+            c["monthlyProfitEst"] = rev - cst
+        if c.get("rejectRule") == "loss" and (c.get("profitSource") in (None, "none") or rev is None or cst is None):
+            c["why"] = (str(c.get("why") or "") + " [적자 추정에 계산식·출처 없음 → 근거 없음으로 봄]")[:700]
+            c["rejectRule"] = "none"
+            if (c.get("monthlyProfitEst") or 0) <= 0:
+                c["monthlyProfitEst"] = 1  # 모름: 실험으로 확인(최악 손실 한도로 묶음)
         lab = (lstat.get(job_of.get(t)) or {}).get("status", "unknown")
         mp = c.get("monthlyProfitEst") or 0
         keep = c.get("rejectRule") in ("loophole", "tech", "own_failure") or mp <= 0 or not row or not row["fitsExperiment"] \
@@ -197,7 +206,8 @@ def main():
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
                 "비용과 최악 손실은 직접 어림하지 말고 costTable 값을 그대로 쓴다(costEst = smallTotal). "
-                "후보마다 facilityType(costTable 키)과 monthlyProfitEst(월 순이익 추정 숫자)를 꼭 적는다. 거절(no·hold)은 rejectRule 이 loss(추정 적자)·labor·loophole·tech·over_limit·own_failure(우리 실측 실패) 일 때만 — "
+                "후보마다 facilityType(costTable 키), revenueMonthlyEst(월 매출)·costMonthlyEst(월 운영비)·profitSource(ours|competitor|rules|none) 를 꼭 적는다(월 이익 = 매출 - 운영비, 코드가 계산). "
+                "적자(loss)로 거절하려면 계산식과 출처가 있어야 하고, 출처 none 이면 코드가 근거 없음으로 보고 실험안으로 돌린다. 소액이라도 월 이익이 깎이는 가치(즉시 7% + 연 14% 감가)를 넘으면 한다. 거절(no·hold)은 rejectRule 이 loss(추정 적자)·labor·loophole·tech·over_limit·own_failure(우리 실측 실패) 일 때만 — "
                 "월 이익 추정이 0보다 크고 최악 손실이 한도 안이면 코드가 실험안으로 바꾼다. "
                 "남은 후보(emptyIndustries·shortItems·laborSurplus) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_market 60일 시세나 수요 근거, "
                 "get_labor_market 필요 직군. 확인한 결과는 checkedCandidates 에 후보마다 비용·수요 근거·판정(실험안|보류|불가)·이유를 적는다. 확인 없이 '현금 보유'로 끝내지 않는다. "
