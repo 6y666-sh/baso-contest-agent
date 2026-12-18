@@ -130,6 +130,11 @@ def build(prev=None):
         s["ads"] = ads.active_brief(s.get("day") or 0)
     except Exception:
         pass
+    try:  # 본사 직원 부서 현황·겹침 시험·총괄 계획(주인 @실행 12-18)
+        import staffing
+        s["staff"] = staffing.brief(game.raw_call("get_staff"))
+    except Exception:
+        pass
     for k in ("doNotTouch", "day1", "cycleNo", "lastExecution"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
         if prev and k in prev:
             s[k] = prev[k]

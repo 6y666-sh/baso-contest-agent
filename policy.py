@@ -215,7 +215,7 @@ FINANCE_SCHEMA = {"type": "object", "additionalProperties": False,
 
 CHIEF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decisions", "summary", "lesson"],
                 "properties": {
-                    "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 광고는 tool=ad_with_gate(args=ad_check 와 같은 요청), 실험 판정은 judge_experiment, 그 밖엔 게임 행동 도구 이름",
+                    "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 광고는 tool=ad_with_gate(args=ad_check 와 같은 요청), 실험 판정은 judge_experiment, 본사 직원 부서 목표는 set_staff_plan(args={targets:{부서:인원}, why}), 그 밖엔 게임 행동 도구 이름",
                                   "items": {"type": "object", "additionalProperties": False, "required": ["tool", "args", "why"],
                                             "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "why": {"type": "string"}}}},
                     "summary": {"type": "string", "description": "결정 요약 한 단락(숫자 근거, 고르지 않은 큰 후보는 이유)"},

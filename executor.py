@@ -52,6 +52,9 @@ def run(decisions, cycle=None):
                 r = ads.ad_with_gate(args, dry=DRY)
             elif tool in game.AD_GATED:
                 r = {"error": f"{tool} 는 ad_with_gate 로만"}
+            elif tool == "set_staff_plan":  # 본사 직원 부서 목표(주인 @실행 12-18), 이동은 apsweep 가 하루 2명까지
+                import staffing
+                r = staffing.set_plan(args, dry=DRY)
             elif tool == "judge_experiment":
                 r = policy.judge_experiment(args)
             elif tool in game.GATED:
