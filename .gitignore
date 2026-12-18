@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+logs/
+intel/
+*.jsonl
+*state*.json
+.env
