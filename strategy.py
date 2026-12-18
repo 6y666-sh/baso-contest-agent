@@ -136,6 +136,35 @@ def fix_costs(out, table):
     return out
 
 
+def enforce(out, table, job_of, lstat, cash):
+    """근거 없음은 거절 사유가 아니다(주인 @실행 12-18): 월 이익 추정 > 0, 최악 손실이 1건 한도 안, 인력 관문 통과,
+    허점·기술 문턱 사유가 아니면 hold/no 라도 실험안으로 바꾼다. 진행 중 실험 최악 손실 합계 25% 안에서만."""
+    import gate
+    room = gate.EXP_LOSS_ALL * cash - gate.exp_exposure()
+    ideas = out.setdefault("experimentIdeas", [])
+    for c in out.get("checkedCandidates") or []:
+        if c.get("verdict") == "experiment":
+            continue
+        t = c.get("facilityType")
+        row = ((table.get(t) or {}).get("options") or [None])[0]
+        lab = (lstat.get(job_of.get(t)) or {}).get("status", "unknown")
+        mp = c.get("monthlyProfitEst") or 0
+        keep = c.get("rejectRule") in ("loophole", "tech", "own_failure") or mp <= 0 or not row or not row["fitsExperiment"] \
+            or lab == "blocked" or row["worstLoss"] > room
+        if keep:
+            continue
+        old = c.get("verdict")
+        c["verdict"] = "experiment"
+        c["why"] = (str(c.get("why") or "") + f" [코드 전환: {old}→experiment, 월 이익 추정 {mp:,.0f} > 0, 최악 손실 {row['worstLoss']:,.0f} 한도 안, 근거 없음은 거절 사유 아님]")[:700]
+        ideas.append({"what": f"{c.get('candidate')} 선점 실험", "facility": t, "item": "", "hypothesis": f"선점 실험: {c.get('candidate')}",
+                      "testDays": 20, "successMetric": "가동 30일 뒤 20일간 순이익 > 0", "demandEvidence": c.get("demandEvidence") or "근거 없음 — 선점 실험",
+                      "monthlyProfit": mp, "costEst": row["smallTotal"], "why": f"코드 전환(원래 {old}): {str(c.get('why'))[:200]}"})
+        room -= row["worstLoss"]
+        game.log({"type": "decision", "role": "strategy", "note": f"신사업 후보 {t} {old}→experiment(월 이익 추정 {mp:,.0f}, 최악 손실 {row['worstLoss']:,.0f})", "llmTokens": 0})
+    out["experimentIdeas"] = ideas[:5]
+    return out
+
+
 def main():
     if os.path.exists(PID):
         try:
@@ -168,6 +197,8 @@ def main():
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
                 "비용과 최악 손실은 직접 어림하지 말고 costTable 값을 그대로 쓴다(costEst = smallTotal). "
+                "후보마다 facilityType(costTable 키)과 monthlyProfitEst(월 순이익 추정 숫자)를 꼭 적는다. 거절(no·hold)은 rejectRule 이 loss(추정 적자)·labor·loophole·tech·over_limit·own_failure(우리 실측 실패) 일 때만 — "
+                "월 이익 추정이 0보다 크고 최악 손실이 한도 안이면 코드가 실험안으로 바꾼다. "
                 "남은 후보(emptyIndustries·shortItems·laborSurplus) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_market 60일 시세나 수요 근거, "
                 "get_labor_market 필요 직군. 확인한 결과는 checkedCandidates 에 후보마다 비용·수요 근거·판정(실험안|보류|불가)·이유를 적는다. 확인 없이 '현금 보유'로 끝내지 않는다. "
                 "blockedByLabor 업종과 labor 가 blocked 인 직군이 필요한 사업은 실험안에 넣지 않는다(관문 1번에 막힘). tight 직군은 필요 인원이 (50-미충원) 이하일 때만. "
@@ -179,6 +210,7 @@ def main():
             game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy", "note": f"메모 생성 실패: {str(r.get('result'))[:200]}"})
             return
         out = fix_costs(out, ctab)
+        out = enforce(out, ctab, job_of, lstat, (s.get("spendableCash") or s.get("cash") or 0))
         n_left = len(fscan["emptyIndustries"]) + len(fscan["shortItems"])
         if n_left and len(out.get("checkedCandidates") or []) < min(2, n_left):
             game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy",
