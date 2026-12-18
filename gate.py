@@ -232,7 +232,8 @@ def run(req, dry=False):
     rules = call('get_rules')
     rep = call('get_company_report')
     st = call('get_status')
-    cash = st['company']['cash']
+    rsv = game.reserved_cash(req.get('args', {}).get('type') if req.get('tool') == 'build' else None)
+    cash = st['company']['cash'] - rsv  # 예약 현금은 다른 투자에 안 씀(예약 대상 건설 자체는 예외, 주인 @실행 12-18)
     lim = rep.get('finance', {}).get('loanLimits', {})
     room = sum(max(0, v.get('limit', 0) - v.get('used', 0)) for v in lim.values())
     total, tnote, tblock = total_cost(req, rules)

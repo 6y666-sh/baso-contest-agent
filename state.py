@@ -37,7 +37,10 @@ def build(prev=None):
     tax = st.get("tax") or {}
     tax30 = (tax.get("estimatedDue") or 0) if (tax.get("nextDueDay") or 10**9) - day <= 30 else 0
     fin = rep.get("finance", {})
-    eco_loans = game.raw_call("get_economy").get("loans")  # loanId 포함(repay_loan 에 필요)
+    eco = game.raw_call("get_economy")
+    eco_loans = eco.get("loans")  # loanId 포함(repay_loan 에 필요)
+    rsv = game.reserves(eco.get("buildings") or [])  # 예약 현금(주인 승인 대기 건설), 대상 건물이 생기면 자동 해제
+    rsv_amt = sum(r.get("amount", 0) for r in rsv)
     cash = st["company"]["cash"]
     season_left = st.get("season", {}).get("fullDaysLeft")
     if CONTEST_END:  # 시계 기준: 남은 실제 시간을 게임일로(게임 속도가 달라도 17:00 에 맞춰 단계가 바뀜)
@@ -56,7 +59,9 @@ def build(prev=None):
         "cash": round(cash), "value": rep.get("value", {}).get("value"), "rank": rep.get("value", {}).get("rank"),
         "valueBreakdown": rep.get("value", {}).get("breakdown"),
         "monthlyFixed": round(fixed), "dailyOperatingProfit": round(daily),
-        "cash30dForecast": round(cash + daily * 30 - fixed - tax30),
+        "cash30dForecast": round(cash + daily * 30 - fixed - tax30),  # 생존 신호용이라 예약분은 안 뺌(예약 때문에 감원·매각 신호가 뜨지 않게)
+        "reservedCash": round(rsv_amt), "spendableCash": round(cash - rsv_amt),
+        "reserves": [f"{r.get('id')}: {r.get('amount', 0):,.0f} 달러 묶임 — {r.get('why', '')} (쓸 수 있는 현금 = 현금 - 예약)" for r in rsv],
         "taxDueIn30d": round(tax30), "taxNextDueDay": tax.get("nextDueDay"),
         "loans": eco_loans or fin.get("loans"), "loanLimits": fin.get("loanLimits"),
         "grade": cr.get("grade"), "newRates": cr.get("rates"),

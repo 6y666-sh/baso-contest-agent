@@ -150,6 +150,39 @@ def call(tool, args=None, role="chief"):
     return {"result": res, "verify": _brief(after)}
 
 
+RESERVE_FILE = os.path.join(HERE, "reserve.json")
+
+
+def reserves(buildings=None):
+    """주인이 승인해 묶어 둔 예약 현금 목록(reserve.json). buildings(get_economy)를 주면,
+    예약할 때 없던 releaseType 건물이 새로 생긴 예약은 풀어서 파일에서 뺀다(주인 @실행 12-18)."""
+    try:
+        with open(RESERVE_FILE) as f:
+            rs = json.load(f)
+    except Exception:
+        return []
+    if buildings is not None:
+        keep = []
+        for r in rs:
+            have = {b.get("id") for b in buildings if b.get("type") == r.get("releaseType")}
+            if r.get("releaseType") and have - set(r.get("existingIds", [])):
+                log({"type": "decision", "role": "auto", "note": f"예약 현금 해제: {r.get('id')} ({r.get('why', '')[:80]}) — {r.get('releaseType')} 건물이 생김"})
+            else:
+                keep.append(r)
+        if len(keep) != len(rs):
+            tmp = RESERVE_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(keep, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, RESERVE_FILE)
+        rs = keep
+    return rs
+
+
+def reserved_cash(for_type=None):
+    """묶인 현금 합계. for_type 이 그 예약의 releaseType 이면(예약 대상 건설 자체) 그 예약은 빼지 않는다."""
+    return sum(r.get("amount", 0) for r in reserves() if not (for_type and r.get("releaseType") == for_type))
+
+
 def hard_rules(tool, a):
     """주인님 원칙 중 코드로 강제하는 것(12-18 @실행). 걸리면 사유 문자열, 아니면 None."""
     if tool == "spot_trade" and a.get("side") == "sell" and a.get("limitPrice"):
@@ -160,10 +193,18 @@ def hard_rules(tool, a):
             return f"{a.get('item')} 시장가를 못 읽어 매도 호가를 확인할 수 없음 → 하지 않음"
         if a["limitPrice"] > p * 1.2 + 1e-9:
             return f"매도 호가 {a['limitPrice']} 가 시장가 {p} 의 1.2배 초과(허점 금지 규칙) → 거절"
+    if tool == "repay_loan":
+        # 예약 현금(주인 승인 대기 건설용)을 상환으로 써 버리지 않게
+        rsv = reserved_cash()
+        if rsv:
+            cash = raw_call("get_status")["company"]["cash"]
+            amt = a.get("amount") or 0
+            if amt and cash - amt < rsv:
+                return f"상환 {amt:,.0f} 뒤 현금 {cash - amt:,.0f} < 예약 현금 {rsv:,.0f}(reserve.json) → 예약분은 상환에 안 씀"
     if tool == "take_loan":
         # 고금리 먼저 상환: 지금 갚을 수 있는 더 비싼 기존 대출이 있으면 새 대출 대신 그걸 먼저 갚는다
         rate = (raw_call("get_credit").get("rates") or {}).get(a.get("kind"))
-        cash = raw_call("get_status")["company"]["cash"]
+        cash = raw_call("get_status")["company"]["cash"] - reserved_cash()  # 예약 현금은 상환에 안 씀
         for l in raw_call("get_economy").get("loans") or []:
             r = l.get("rate") or l.get("interestRate") or 0
             bal = l.get("balance") or l.get("principal") or l.get("amount") or 0
