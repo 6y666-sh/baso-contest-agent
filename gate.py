@@ -90,7 +90,8 @@ PAYBACK_MARGIN = 0.5  # 기대 이득 >= 깎이는 가치 x 0.5
 UPGRADE_OK = ('mine', 'oilwell', 'retail')  # 증설은 도구 설명대로 광산·유정·상점만(발전소 등 즉시 대형은 허점 의심 L-15)
 # 블루오션 실험 등급(주인 @실행 12-18): 작게 먼저 들어가 보고 되는 것만 키운다
 EXP_CASH_EACH = 0.05     # 실험 1건 현금의 5% 이내
-EXP_CASH_ALL = 0.10      # 진행 중 실험 합계 10% 이내
+EXP_CASH_ALL = 0.15      # 진행 중 실험 합계 15% 이내(주인 @실행 12-18: 10→15%)
+EXP_PRICE_MIN = 0.85     # 실험은 시세 0.85배부터(일반 0.9)
 EXP_MIN_DAYS_LEFT = 90   # 키워서 벌 시간이 있어야 함
 EXP_LINE_BUFFER = 1.2
 EXP_RECOVERY = 0.8       # 실패 때 매각 회수율(실측)
@@ -167,6 +168,25 @@ LABOR_QUEUE_MAX = 50  # 실업 2% 미만 직군에서 도시 미충원 + 우리 
 MED_DEFAULT = {('hospital', 'medium'): {'specialist': 50, 'nurse': 150}, ('hospital', 'large'): {'specialist': 200, 'nurse': 600},
                ('clinic', 'medium'): {'doctor': 3, 'nurse': 6}, ('clinic', 'small'): {'doctor': 1, 'nurse': 2}}
 MED_JOB = {'hospital': 'specialist', 'clinic': 'doctor', 'beauty_clinic': 'doctor', 'plastic_surgery': 'doctor'}
+
+
+EVIDENCE_ITEMS = {'price', 'tech'}
+EXP_TYPES = ('mine', 'oilwell', 'farm', 'ranch', 'orchard', 'lumber', 'factory', 'shop', 'retail', 'studio', 'warehouse', 'power')  # 돈 버는 시설만  # 근거 부족이면 실험 등급으로 재시험 가능한 항목
+
+
+def smallest_small_build(rules):
+    """소형 규모 건물 기본비 중 가장 싼 값(라인비·땅 제외) — 실험 1건 한도의 바닥."""
+    fs, bld = rules['production']['facilitySizes'], rules['buildings']
+    fst = rules['production'].get('facilitySizesByType', {})
+    vals = []
+    for typ, b in bld.items():
+        c = b.get('cost')
+        if not c or typ not in EXP_TYPES:
+            continue
+        mul = (fst.get(typ, {}).get('small') or {}).get('cost', fs.get('small', {}).get('cost'))
+        if mul:
+            vals.append(c * mul)
+    return min(vals) if vals else 0
 
 
 def medical_need(req):
@@ -323,8 +343,10 @@ def run(req, dry=False):
         p_now = h[-1][1]
         p30 = h[-31][1] if len(h) > 30 else h[0][1]
         slope = (p_now - p30) / p30
-        ok3 = ratio >= 0.9 and slope >= 0
-        res['price'] = (ok3, f'{item} 기준가 대비 {ratio:.3f}배, 30일 {slope:+.1%}, 60일 최고 {max(x[1] for x in h):.1f} 최저 {min(x[1] for x in h):.1f}')
+        floor = EXP_PRICE_MIN if req.get('experiment') else 0.9  # 0.85~0.9배는 실험 등급으로만(주인 @실행 12-18)
+        ok3 = ratio >= floor and slope >= 0
+        res['price'] = (ok3, f'{item} 기준가 대비 {ratio:.3f}배(기준 {floor}), 30일 {slope:+.1%}, 60일 최고 {max(x[1] for x in h):.1f} 최저 {min(x[1] for x in h):.1f}'
+                        + (' — 0.85~0.9배는 실험 등급(experiment)이면 통과' if not ok3 and not req.get('experiment') and ratio >= EXP_PRICE_MIN and slope >= 0 else ''))
     elif req.get('fixedPrice'):
         res['price'] = (True, '정부 고정 수가(시세 무관)')
     else:
@@ -404,11 +426,12 @@ def run(req, dry=False):
         if dl < EXP_MIN_DAYS_LEFT:
             why.append(f'남은 {dl}일 < {EXP_MIN_DAYS_LEFT}일')
         tot = req.get('cost') or total
-        if tot > EXP_CASH_EACH * cash:
-            why.append(f'총액 {tot:,.0f} > 현금 5% {EXP_CASH_EACH * cash:,.0f}')
+        each = max(EXP_CASH_EACH * cash, smallest_small_build(rules))  # 현금 5%와 소형 최저 건물비 중 큰 값(주인 @실행 12-18)
+        if tot > each:
+            why.append(f'총액 {tot:,.0f} > 실험 1건 한도 {each:,.0f}(현금 5%와 소형 최저가 중 큰 값)')
         act = sum(e.get('total', 0) for e in load_experiments() if e.get('status') == 'active')
         if act + tot > EXP_CASH_ALL * cash:
-            why.append(f'진행 중 실험 {act:,.0f} + 이번 {tot:,.0f} > 현금 10% {EXP_CASH_ALL * cash:,.0f}')
+            why.append(f'진행 중 실험 {act:,.0f} + 이번 {tot:,.0f} > 현금 15% {EXP_CASH_ALL * cash:,.0f}')
         worst = tot * (1 - EXP_RECOVERY) + (fixed or 0) * 0  # 매각 손실(운영 적자는 시험 기간 퇴출 조건으로 묶음)
         res['experiment'] = (not why, '; '.join(why) if why else
                              f"실험 통과: 가설 '{str(exp.get('hypothesis'))[:80]}', 시험 {exp.get('testDays')}일, 성공 기준 {exp.get('successMetric')}, 최악 손실 약 {worst:,.0f}")
@@ -420,6 +443,11 @@ def run(req, dry=False):
               'subject': f"{req.get('tool')} {json.dumps(req.get('args', {}), ensure_ascii=False)}",
               'gate': gate, 'result': '통과' if passed else '차단', 'dry': dry})
     out = {'passed': passed, 'gate': gate, 'lines': lines, 'score': req.get('_score')}
+    failed = {k for k, v in res.items() if not v[0]}
+    if failed and not req.get('experiment') and failed <= EVIDENCE_ITEMS:
+        # 위험이 아니라 근거 부족(시세 없음·0.85~0.9배·기술 실측 없음)으로만 막힘 → 실험 등급으로 다시 시험하라는 힌트(주인 @실행 12-18)
+        out['hint'] = '근거 부족으로만 불통과: 같은 후보를 experiment{hypothesis,testDays,successMetric,demandEvidence} 를 넣어 실험 등급(소형·대출 0)으로 다시 gate_check 할 수 있음'
+        lines.append('[힌트] ' + out['hint'])
     if not passed:
         out['result'] = '차단: 불통과 항목이 있어 실행하지 않음'
     elif dry:

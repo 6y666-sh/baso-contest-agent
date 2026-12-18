@@ -39,7 +39,7 @@ def main():
                 "\n\n빈 시장 스캔(scan):\n" + json.dumps({k: scan[k] for k in ("emptyIndustries", "shortItems")}, ensure_ascii=False) +
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
-                "실험안은 현금 5% 이내 소형만, 남은 일수가 90일 미만이면 실험안은 비운다.")
+                "실험안은 소형만(1건 한도 = 현금 5%와 소형 최저 건물비 중 큰 값, 합계 현금 15%), 시세 0.85배 이상, 남은 일수가 90일 미만이면 실험안은 비운다.")
         r = llm.run("strategy", policy.ROLE_PROMPT["strategy"], user, policy.STRATEGY_SCHEMA, f"d{s.get('day')}-strategy", DRY)
         out = r.get("structured_output") or {}
         if not out:

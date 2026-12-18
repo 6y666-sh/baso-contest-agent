@@ -24,7 +24,7 @@ ROLE_PROMPT["strategy"] = (
     "너는 신사업 부서다. 실행하지 않고 제안만 한다. 빈 시장 스캔(scan: 플레이어가 0~1곳인 업종, 기준가보다 비싸고 오르는 부족 품목과 만드는 시설·소형 총비용 추정)과 "
     "최근 사건(get_ranking events), 60일 시세(get_market), 인력(get_labor_market), 규칙(get_rules)을 보고 회사의 방향을 정리한다. "
     "사건은 위험뿐 아니라 기회(수요 급증·공급 부족)로도 읽는다. 빈 업종은 비어 있는 이유(수익이 안 나서인지, 아직 아무도 안 와서인지)를 숫자로 따진다. "
-    "블루오션 실험안은 소형·대출 0·현금 5% 이내로, 가설·시험 기간(가동 준비 30일 뒤 10~20일)·성공 기준(숫자)·수요 근거(숫자)·월 순이익 추정과 근거를 붙인다. "
+    "블루오션 실험안은 소형·대출 0·1건 한도(현금 5%와 소형 최저 건물비 중 큰 값) 안으로, 가설·시험 기간(가동 준비 30일 뒤 10~20일)·성공 기준(숫자)·수요 근거(숫자)·월 순이익 추정과 근거를 붙인다. "
     "라인비는 목록가 x 규모 배율 x 1.2 로 넉넉히 잡는다. 특정 회사의 사업·행동을 따라 하자는 제안은 하지 않는다(경쟁사 정보는 시장 크기·경쟁 수로만). "
     "이전 메모의 교훈(lessons)과 진행 중 실험 결과를 반영해 메모를 고쳐 쓴다.")
 ROLE_TOOLS = {
@@ -51,7 +51,7 @@ GATE_TOOL = {"name": "invest_with_gate",
                  "monthlyProfit": {"type": "number", "description": "추정 월 순이익(달러, 필수). 회수 관문이 남은 일수로 기대 이득을 계산"},
                  "profitBasis": {"type": "string", "enum": ["formula", "comparable", "actual"], "description": "추정 근거: 공식/비슷한 경쟁 시설 실측/우리 시설 실측"},
                  "quality": {"type": "number"},
-                 "experiment": {"type": "object", "description": "블루오션 실험 등급일 때만(플레이어 공급 0~1, NPC 수요 근거). 소형·대출 0·현금 5% 이내·진행 중 합계 10% 이내·남은 90일 이상. 판정일에 신호가 온다",
+                 "experiment": {"type": "object", "description": "블루오션 실험 등급일 때만(플레이어 공급 0~1, NPC 수요 근거). 소형·대출 0·1건 한도 = 현금 5%와 소형 최저 건물비 중 큰 값·진행 중 합계 현금 15% 이내·남은 90일 이상·시세 0.85배 이상. 판정일에 신호가 온다",
                                 "properties": {"hypothesis": {"type": "string"}, "testDays": {"type": "integer"},
                                                "successMetric": {"type": "string", "description": "예: 시험 기간 하루 순이익 2,000달러 이상"},
                                                "demandEvidence": {"type": "string", "description": "숫자로: 시세 배율·수입량·미충족 수요·처방량 등"}},
