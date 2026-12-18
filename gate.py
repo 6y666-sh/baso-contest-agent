@@ -90,7 +90,11 @@ PAYBACK_MARGIN = 0.5  # 기대 이득 >= 깎이는 가치 x 0.5
 UPGRADE_OK = ('mine', 'oilwell', 'retail')  # 증설은 도구 설명대로 광산·유정·상점만(발전소 등 즉시 대형은 허점 의심 L-15)
 # 블루오션 실험 등급(주인 @실행 12-18): 작게 먼저 들어가 보고 되는 것만 키운다
 EXP_CASH_EACH = 0.05     # 실험 1건 현금의 5% 이내
-EXP_CASH_ALL = 0.15      # 진행 중 실험 합계 15% 이내(주인 @실행 12-18: 10→15%)
+EXP_CASH_ALL = 0.15      # 진행 중 실험 합계 15% 이내(주인 @실행 12-18: 10→15%) — 광고 한도용
+# 실측 근거 없음은 거절 사유가 아니다(주인 @실행 12-18 "다른 데서 안 해봐서 못 하겠다는 없다"):
+# 실험은 총액이 아니라 최악 손실(실패 매각 손실 + 시험 기간 운영비 전부)로 묶는다
+EXP_LOSS_EACH = 0.15     # 실험 1건 최악 손실 <= 쓸 수 있는 현금 15%
+EXP_LOSS_ALL = 0.25      # 진행 중 실험 최악 손실 합계 <= 현금 25%
 EXP_PRICE_MIN = 0.85     # 실험은 시세 0.85배부터(일반 0.9)
 EXP_MIN_DAYS_LEFT = 90   # 키워서 벌 시간이 있어야 함
 EXP_LINE_BUFFER = 1.2
@@ -335,7 +339,10 @@ def run(req, dry=False):
             res['price'] = (True, f'SW 현물 시세 없음, 출시작 {len(g)}개(판매 중 {sum(1 for x in g if x.get("live"))}), 평균가 {sum(x.get("price",0) for x in g)/max(1,len(g)):.1f}')
         else:
             ev = (req.get('experiment') or {}).get('demandEvidence')
-            res['price'] = (bool(ev), f'{item} 현물 시세 없음 — 실험 수요 근거: {ev}' if ev else f'{item} 시세 없음(품목 키 확인)')
+            if req.get('experiment'):  # 시세가 없어도 실험은 진행(손실 상한으로 묶음)
+                res['price'] = (True, f'{item} 현물 시세 없음 — 실험: ' + (f'수요 근거 {ev}' if ev else '근거 없음, 선점 실험'))
+            else:
+                res['price'] = (False, f'{item} 시세 없음 — 근거 없이는 실험 등급(experiment)으로만')
     elif item:
         it = its[0]
         h = it['history']
@@ -349,8 +356,10 @@ def run(req, dry=False):
                         + (' — 0.85~0.9배는 실험 등급(experiment)이면 통과' if not ok3 and not req.get('experiment') and ratio >= EXP_PRICE_MIN and slope >= 0 else ''))
     elif req.get('fixedPrice'):
         res['price'] = (True, '정부 고정 수가(시세 무관)')
+    elif req.get('experiment'):
+        res['price'] = (True, '파는 품목 없음(운송·서비스 등) — 실험: 시세 대신 성공 기준으로 판정')
     else:
-        res['price'] = (False, 'item 미지정')
+        res['price'] = (False, 'item 미지정 — 품목 없는 사업(운송·서비스)은 실험 등급(experiment)으로')
 
     # 4. 재고·판로·경쟁
     comp, buyers = req.get('competitors'), (req.get('buyers') or '').strip()
@@ -425,7 +434,7 @@ def run(req, dry=False):
     # 11. 블루오션 실험 등급
     exp = req.get('experiment')
     if exp:
-        why, need = [], ['hypothesis', 'testDays', 'successMetric', 'demandEvidence']
+        why, need = [], ['hypothesis', 'testDays', 'successMetric']  # 수요 근거는 있으면 적고, 없어도 막지 않음(선점 실험)
         miss = [k for k in need if not exp.get(k)]
         if miss:
             why.append(f'실험 기록 빠짐: {miss}')
@@ -437,15 +446,19 @@ def run(req, dry=False):
         if dl < EXP_MIN_DAYS_LEFT:
             why.append(f'남은 {dl}일 < {EXP_MIN_DAYS_LEFT}일')
         tot = req.get('cost') or total
-        each = max(EXP_CASH_EACH * cash, smallest_small_build(rules))  # 현금 5%와 소형 최저 건물비 중 큰 값(주인 @실행 12-18)
-        if tot > each:
-            why.append(f'총액 {tot:,.0f} > 실험 1건 한도 {each:,.0f}(현금 5%와 소형 최저가 중 큰 값)')
-        act = sum(e.get('total', 0) for e in load_experiments() if e.get('status') == 'active')
-        if act + tot > EXP_CASH_ALL * cash:
-            why.append(f'진행 중 실험 {act:,.0f} + 이번 {tot:,.0f} > 현금 15% {EXP_CASH_ALL * cash:,.0f}')
-        worst = tot * (1 - EXP_RECOVERY) + (fixed or 0) * 0  # 매각 손실(운영 적자는 시험 기간 퇴출 조건으로 묶음)
+        worst, wnote = exp_worst_loss(req, tot, rules, exp)
+        req['_worstLoss'] = worst
+        each = EXP_LOSS_EACH * cash
+        if worst > each:
+            why.append(f'최악 손실 {worst:,.0f}({wnote}) > 1건 한도 {each:,.0f}(현금 {EXP_LOSS_EACH:.0%})')
+        act = exp_exposure()
+        if act + worst > EXP_LOSS_ALL * cash:
+            why.append(f'진행 중 실험 최악 손실 {act:,.0f} + 이번 {worst:,.0f} > 현금 {EXP_LOSS_ALL:.0%} {EXP_LOSS_ALL * cash:,.0f}')
+        if tot > cash:
+            why.append(f'총액 {tot:,.0f} > 쓸 수 있는 현금 {cash:,.0f}(실험은 대출 없이)')
         res['experiment'] = (not why, '; '.join(why) if why else
-                             f"실험 통과: 가설 '{str(exp.get('hypothesis'))[:80]}', 시험 {exp.get('testDays')}일, 성공 기준 {exp.get('successMetric')}, 최악 손실 약 {worst:,.0f}")
+                             f"실험 통과: 가설 '{str(exp.get('hypothesis'))[:80]}', 시험 {exp.get('testDays')}일, 성공 기준 {exp.get('successMetric')}, 최악 손실 약 {worst:,.0f}({wnote})"
+                             + ('' if exp.get('demandEvidence') else ', 수요 근거 없음 — 선점 실험'))
 
     passed = all(v[0] for v in res.values())
     lines = [f'[{"통과" if ok else "불통과"}] {k}: {note}' for k, (ok, note) in res.items()]
@@ -498,6 +511,27 @@ def save_exit_rule(req):
 EXP_FILE = os.path.join(game.HERE, 'experiments.json')
 
 
+def exp_worst_loss(req, tot, rules, exp):
+    """실험 최악 손실 = 실패 매각 손실(총액 x (1-회수율)) + 가동 준비·시험 기간 운영비 전부(매출 0 가정)."""
+    a = req.get('args', {})
+    mf = req.get('monthlyFixed')
+    if mf is None:
+        b = rules['buildings'].get(a.get('type'), {})
+        fs = rules['production']['facilitySizes']
+        mul = ((rules['production'].get('facilitySizesByType', {}).get(a.get('type'), {}) or {}).get('small') or {}).get('cost', fs['small']['cost'])
+        mf = (b.get('monthly') or 0) * mul
+    days = RAMP.get('small', 30) + int(exp.get('testDays') or 20)
+    sale = tot * (1 - EXP_RECOVERY)
+    run = mf * days / 30
+    return sale + run, f'매각 손실 {sale:,.0f} + {days}일 운영비 {run:,.0f}'
+
+
+def exp_exposure():
+    """진행 중 실험의 최악 손실 합계(옛 기록은 총액 x 20%)."""
+    return sum(e.get('worstLoss') or (e.get('total') or 0) * (1 - EXP_RECOVERY)
+               for e in load_experiments() if e.get('status') == 'active')
+
+
 def load_experiments():
     try:
         return json.load(open(EXP_FILE))
@@ -511,6 +545,7 @@ def record_experiment(req, result):
     day = game.raw_call('get_status')['gameDate']['dayIndex']
     ex = load_experiments()
     ex.append({'x': a.get('x'), 'y': a.get('y'), 'type': a.get('type'), 'item': req.get('item'), 'total': req.get('cost'),
+               'worstLoss': req.get('_worstLoss'),
                'hypothesis': e.get('hypothesis'), 'successMetric': e.get('successMetric'), 'demandEvidence': e.get('demandEvidence'),
                'testDays': e.get('testDays'), 'startDay': day, 'judgeDay': day + RAMP['small'] + int(e.get('testDays') or 10),
                'status': 'active', 'result': str(result)[:200]})

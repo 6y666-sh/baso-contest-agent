@@ -229,6 +229,21 @@ def hard_rules(tool, a):
             return f"{a.get('item')} 시장가를 못 읽어 매도 호가를 확인할 수 없음 → 하지 않음"
         if a["limitPrice"] > p * 1.2 + 1e-9:
             return f"매도 호가 {a['limitPrice']} 가 시장가 {p} 의 1.2배 초과(허점 금지 규칙) → 거절"
+    if tool in ("post_sale", "sell_truck"):
+        # 진행 중 실험(주인 승인 실험 포함)은 판정일 전에 팔지 않는다 — 퇴출 조건으로만 정리(주인 @실행 12-18)
+        try:
+            with open(os.path.join(HERE, "experiments.json")) as f:
+                ex = json.load(f)
+        except Exception:
+            ex = []
+        day = raw_call("get_status").get("gameDate", {}).get("dayIndex") or 0
+        for e in ex:
+            if e.get("status") != "active" or day >= (e.get("judgeDay") or 0):
+                continue
+            hit = (tool == "post_sale" and a.get("buildingId") in (e.get("buildingIds") or [])) or \
+                  (tool == "sell_truck" and a.get("truckId") in (e.get("truckIds") or []))
+            if hit:
+                return f"진행 중 실험({e.get('hypothesis', '')[:40]})은 판정일 {e.get('judgeDay')}일차 전에는 팔지 않음(지금 {day}일차) — 판정 신호 때 judge_experiment 로"
     if tool == "repay_loan":
         # 예약 현금(주인 승인 대기 건설용)을 상환으로 써 버리지 않게
         rsv = reserved_cash()

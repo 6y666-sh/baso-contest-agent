@@ -70,6 +70,21 @@ def filter_scan(scan, job_of, st):
     return {"emptyIndustries": empty, "shortItems": short, "blockedByLabor": sorted(set(blocked))}
 
 
+def labor_surplus(job_of, st, scan):
+    """인력 남는 직군 → 그 직군 시설 목록(분석 스레드 절차, 주인 @실행 12-18). 실업률 높은 순, 플레이어 회사 수 같이."""
+    players = scan.get("playerIndustries") or {}
+    out = []
+    for j, v in sorted(st.items(), key=lambda kv: -kv[1]["unemployment"]):
+        if v["status"] != "open":
+            continue
+        fac = [{"type": t, "playerCompanies": (players.get(t) or {}).get("companies", 0)} for t, jj in job_of.items() if jj == j]
+        if j == "transport":  # 트럭 운송은 시설이 아니라 트럭(buy_truck)+거점 창고
+            fac.append({"type": "truck(buy_truck, 거점 물류창고 필요)", "playerCompanies": None})
+        if fac:
+            out.append({"job": j, "unemployment": v["unemployment"], "facilities": fac})
+    return out
+
+
 def main():
     if os.path.exists(PID):
         try:
@@ -86,6 +101,7 @@ def main():
         game.set_cycle(f"d{s.get('day')}-strategy")
         job_of, lstat = labor_view()
         fscan = filter_scan(scan, job_of, lstat)
+        surplus = labor_surplus(job_of, lstat, scan)
         game.log({"type": "observation", "role": "strategy", "laborPrefilter": fscan["blockedByLabor"],
                   "kept": [e["type"] for e in fscan["emptyIndustries"]] + [i["item"] for i in fscan["shortItems"]], "llmTokens": 0})
         brief = {k: s.get(k) for k in ("day", "daysLeft", "phase", "cash", "value", "rank", "monthlyFixed", "cash30dForecast",
@@ -93,12 +109,14 @@ def main():
         user = ("회사 상태:\n" + json.dumps(brief, ensure_ascii=False) +
                 "\n\n빈 시장 스캔(scan, 인력 관문에 막힐 업종은 미리 뺌):\n" + json.dumps(fscan, ensure_ascii=False) +
                 "\n\n직군별 인력(labor, gate 1번 기준 blocked=실업 2% 미만이고 미충원 50 초과):\n" + json.dumps(lstat, ensure_ascii=False) +
+                "\n\n인력 남는 직군에서 출발한 후보(laborSurplus: 실업률 높은 순, 그 직군이 일하는 시설 — 빈 업종이 아니어도 본다):\n" + json.dumps(surplus, ensure_ascii=False) +
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
                 "남은 후보(emptyIndustries·shortItems) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_rules 건물·라인 비용(소형 총비용), get_market 60일 시세나 수요 근거, "
                 "get_labor_market 필요 직군. 확인한 결과는 checkedCandidates 에 후보마다 비용·수요 근거·판정(실험안|보류|불가)·이유를 적는다. 확인 없이 '현금 보유'로 끝내지 않는다. "
                 "blockedByLabor 업종과 labor 가 blocked 인 직군이 필요한 사업은 실험안에 넣지 않는다(관문 1번에 막힘). tight 직군은 필요 인원이 (50-미충원) 이하일 때만. "
-                "실험안은 소형만(1건 한도 = 현금 5%와 소형 최저 건물비 중 큰 값, 합계 현금 15%), 시세 0.85배 이상, 남은 일수가 90일 미만이면 실험안은 비운다.")
+                "실측 근거·경쟁사 사례가 없다는 이유로 hold 판정하지 않는다(주인 원칙): 최악 손실이 한도 안이면 experiment 로 낸다. "
+                "실험안은 소형·대출 0·최악 손실(매각 손실 총액 20% + 준비 30일·시험 기간 운영비) 현금 15% 이내, 시세가 있으면 0.85배 이상, 남은 일수가 90일 미만이면 실험안은 비운다.")
         r = llm.run("strategy", policy.ROLE_PROMPT["strategy"], user, policy.STRATEGY_SCHEMA, f"d{s.get('day')}-strategy", DRY)
         out = r.get("structured_output") or {}
         if not out:

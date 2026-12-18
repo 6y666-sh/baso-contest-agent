@@ -94,9 +94,9 @@ def check(req):
         why.append(f"광고비 {spend:,.0f} > 1건 한도 {each:,.0f}(현금 5%와 소형 최저 건물비 중 큰 값)")
     day = st["gameDate"]["dayIndex"]
     act_ads = sum(a["dailyBudget"] * max(0, a["endDay"] - day) for a in ads if a.get("status") == "active")
-    act_exp = sum(e.get("total", 0) for e in gate.load_experiments() if e.get("status") == "active")
-    if act_ads + act_exp + spend > gate.EXP_CASH_ALL * cash:
-        why.append(f"진행 중 광고 {act_ads:,.0f} + 실험 {act_exp:,.0f} + 이번 {spend:,.0f} > 현금 15% {gate.EXP_CASH_ALL * cash:,.0f}")
+    act_exp = gate.exp_exposure()
+    if act_ads + act_exp + spend > gate.EXP_LOSS_ALL * cash:
+        why.append(f"진행 중 광고 {act_ads:,.0f} + 실험 최악 손실 {act_exp:,.0f} + 이번 {spend:,.0f} > 현금 {gate.EXP_LOSS_ALL:.0%} {gate.EXP_LOSS_ALL * cash:,.0f}")
     res["budget"] = (not why, "; ".join(why) or f"광고비 {spend:,.0f}(하루 {budget:,.0f} x {days}일), 한도 {each:,.0f}")
     # 3 회수
     base30 = (fac.get("periodRevenue") or 0) / 30 if fac else 0
