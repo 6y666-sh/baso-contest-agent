@@ -72,6 +72,19 @@ def _parse_last_json(text):
         return None
 
 
+def _mark_tail(messages):
+    """대화 끝(마지막 user 메시지의 마지막 블록)에만 캐시 표시. 앞 턴 표시는 지워 breakpoint 4개 상한을 지킨다.
+    다음 턴은 직전 요청 전체를 캐시 읽기(입력가 1/10~1/20)로 받는다."""
+    for m in messages:
+        if m["role"] == "user" and isinstance(m["content"], list):
+            for b in m["content"]:
+                if isinstance(b, dict):
+                    b.pop("cache_control", None)
+    last = messages[-1]
+    if last["role"] == "user" and isinstance(last["content"], list) and isinstance(last["content"][-1], dict):
+        last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+
+
 def _run_api(role, model, system, prompt, json_schema=None, cycle=None, dry=False):
     """Messages API 수동 도구 루프. 도구 = policy.tools_for(role), 실행 = policy.execute(role, ...)."""
     import anthropic, policy
@@ -84,13 +97,13 @@ def _run_api(role, model, system, prompt, json_schema=None, cycle=None, dry=Fals
         sys_txt += ("\n\n# 마지막 답 형식\n도구 확인이 끝나면 마지막 답은 아래 JSON 스키마에 맞는 JSON 하나만 쓴다(설명 문장 없이).\n"
                     + json.dumps(json_schema, ensure_ascii=False))
     system_blocks = [{"type": "text", "text": sys_txt, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
-    messages = [{"role": "user", "content": prompt}]
+    messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
     kw = {"model": model, "max_tokens": MAX_TOKENS.get(role, 8000), "system": system_blocks,
           "output_config": {"effort": EFFORT[role]}}
     if model in FALLBACK_OK:
         kw["betas"] = ["server-side-fallback-2026-07-01"]
         kw["extra_body"] = {"fallbacks": "default"}
-    use = {"in": 0, "out": 0, "cr": 0, "cw": 0}
+    use = {"in": 0, "out": 0, "cr": 0, "cw": 0, "cw5": 0}
     turns, text, stop = 0, "", None
     try:
         c = _api()
@@ -104,10 +117,13 @@ def _run_api(role, model, system, prompt, json_schema=None, cycle=None, dry=Fals
                     req["tool_choice"] = {"type": "none"}
                     if turns > 1 and isinstance(messages[-1]["content"], list):
                         messages[-1]["content"].append({"type": "text", "text": "도구는 더 쓰지 말고 지금까지로 최종 답(JSON)만."})
+            _mark_tail(messages)
             resp = c.beta.messages.create(**req) if "betas" in kw else c.messages.create(**{k: v for k, v in req.items() if k not in ("betas", "extra_body")})
             u = resp.usage
             use["in"] += u.input_tokens or 0; use["out"] += u.output_tokens or 0
             use["cr"] += getattr(u, "cache_read_input_tokens", 0) or 0; use["cw"] += getattr(u, "cache_creation_input_tokens", 0) or 0
+            cc = getattr(u, "cache_creation", None)
+            use["cw5"] += (getattr(cc, "ephemeral_5m_input_tokens", 0) or 0) if cc else 0
             stop = resp.stop_reason
             text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text") or text
             calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
@@ -135,7 +151,7 @@ def _run_api(role, model, system, prompt, json_schema=None, cycle=None, dry=Fals
     except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError, anthropic.APITimeoutError) as e:
         return {"result": "", "error": str(e)[:300], "_limited": True}
     p_in, p_out, p_cr = PRICE.get(model, (0, 0, 0))
-    cost = (use["in"] * p_in + use["out"] * p_out + use["cr"] * p_cr + use["cw"] * p_in * 2) / 1e6
+    cost = (use["in"] * p_in + use["out"] * p_out + use["cr"] * p_cr + (use["cw"] - use["cw5"]) * p_in * 2 + use["cw5"] * p_in * 1.25) / 1e6
     rec = {"type": "token", "role": role, "model": model, "backend": "api", "in": use["in"], "out": use["out"],
            "cacheRead": use["cr"], "cacheWrite": use["cw"], "turns": turns, "costUsd": round(cost, 5), "stop": stop}
     game.log(rec)
