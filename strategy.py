@@ -95,6 +95,8 @@ def main():
                 "\n\n직군별 인력(labor, gate 1번 기준 blocked=실업 2% 미만이고 미충원 50 초과):\n" + json.dumps(lstat, ensure_ascii=False) +
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
+                "남은 후보(emptyIndustries·shortItems) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_rules 건물·라인 비용(소형 총비용), get_market 60일 시세나 수요 근거, "
+                "get_labor_market 필요 직군. 확인한 결과는 checkedCandidates 에 후보마다 비용·수요 근거·판정(실험안|보류|불가)·이유를 적는다. 확인 없이 '현금 보유'로 끝내지 않는다. "
                 "blockedByLabor 업종과 labor 가 blocked 인 직군이 필요한 사업은 실험안에 넣지 않는다(관문 1번에 막힘). tight 직군은 필요 인원이 (50-미충원) 이하일 때만. "
                 "실험안은 소형만(1건 한도 = 현금 5%와 소형 최저 건물비 중 큰 값, 합계 현금 15%), 시세 0.85배 이상, 남은 일수가 90일 미만이면 실험안은 비운다.")
         r = llm.run("strategy", policy.ROLE_PROMPT["strategy"], user, policy.STRATEGY_SCHEMA, f"d{s.get('day')}-strategy", DRY)
@@ -102,6 +104,10 @@ def main():
         if not out:
             game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy", "note": f"메모 생성 실패: {str(r.get('result'))[:200]}"})
             return
+        n_left = len(fscan["emptyIndustries"]) + len(fscan["shortItems"])
+        if n_left and len(out.get("checkedCandidates") or []) < min(2, n_left):
+            game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy",
+                      "note": f"신사업 부서가 남은 후보 {n_left}개 중 {len(out.get('checkedCandidates') or [])}개만 확인함(2개 이상 필요)"})
         # 총괄이 그 사이 쌓은 교훈이 지워지지 않게 합친다
         old = load_memo().get("lessons") or []
         out["lessons"] = list(dict.fromkeys((out.get("lessons") or []) + [x for x in old if x not in (out.get("lessons") or [])]))[-10:]

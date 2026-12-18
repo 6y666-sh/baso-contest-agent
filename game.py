@@ -12,12 +12,12 @@ LOG_DIR = os.path.join(HERE, "logs")
 READ = {  # 행동력 없음 또는 조회 전용
     "state": ["get_status", "get_economy", "get_company_report", "get_facility_finance", "get_credit"],
     "market": ["get_rules", "get_market", "get_catalog", "get_map_overview", "get_medical_market", "get_labor_market", "get_ranking",
-               "get_software_market"],
+               "get_software_market", "get_media_market", "get_brand"],
     "deal": ["get_world", "get_mail", "get_contracts"],
 }
 ACT = {  # 담당별 권한
     "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale",
-               "release_project", "cancel_project", "set_software_pricing"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
+               "release_project", "cancel_project", "set_software_pricing", "stop_ad_campaign"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
     "finance": ["take_loan", "repay_loan"],
     "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment"],
     "deal": ["send_mail", "respond_contract"],
@@ -29,6 +29,8 @@ ALL_ACT = [t for v in ACT.values() for t in v]
 WHITELIST = set(ALL_READ + ALL_ACT + ON_DEMAND)
 # 투자 행동은 관문(gate.py)을 거쳐야 한다
 GATED = {"buy_land", "build", "upgrade_building", "lease_clinic"}
+# 광고 시작은 광고 관문(ads.py, ad_with_gate)을 거쳐야 한다(주인 @실행 12-18)
+AD_GATED = {"start_ad_campaign"}
 
 # ---- 4단계 확인: 행동별 사전 확인과 결과 재확인 도구 ----
 PRECHECK = {"buy_land": ("quote_land", lambda a: {"x": a.get("x"), "y": a.get("y")}),
@@ -37,7 +39,7 @@ VERIFY = {"buy_land": "get_economy", "build": "get_economy", "upgrade_building":
           "lease_clinic": "get_economy", "configure_building": "get_economy", "post_sale": "get_economy",
           "take_loan": "get_status", "repay_loan": "get_status", "hire": "get_staff", "update_employee": "get_staff",
           "install_medical_equipment": "get_economy", "spot_trade": "get_status", "post_listing": "get_listings",
-          "send_mail": "get_contracts", "respond_contract": "get_contracts"}
+          "send_mail": "get_contracts", "respond_contract": "get_contracts", "stop_ad_campaign": "get_media_market"}
 
 _cycle = {"id": None}
 
@@ -123,6 +125,8 @@ def call(tool, args=None, role="chief"):
         return {"error": f"{tool} 는 이 에이전트에 열려 있지 않습니다(화이트리스트 밖)"}
     if tool in GATED:
         return {"error": f"{tool} 는 invest_with_gate 로만 실행합니다(룰북 v3.8 관문)"}
+    if tool in AD_GATED:
+        return {"error": f"{tool} 는 ad_with_gate 로만 실행합니다(광고 관문)"}
     _n_calls["n"] += 1
     if tool not in ALL_ACT:
         res = raw_call(tool, args)

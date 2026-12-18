@@ -105,6 +105,9 @@ def execute(role, name, args):
         return game.invest_with_gate(args, dry=True) if role == "chief" else {"error": "관문 시험은 총괄만"}
     if name == "judge_experiment":
         return {"error": "판정은 결정 JSON 의 decisions 로(실행기가 기록)"}
+    if name == "ad_check":
+        import ads
+        return ads.ad_with_gate(args, dry=True) if role == "chief" else {"error": "광고 관문 시험은 총괄만"}
     if role == "chief" and name in game.ALL_ACT:
         return {"error": f"총괄은 결정만 한다: {name} 은 결정 JSON 의 decisions 에 넣으면 실행기가 실행"}
     if role == "repair":
@@ -131,12 +134,27 @@ GATE_CHECK_TOOL = dict(GATE_TOOL, name="gate_check",
                                    "통과한 것을 결정 JSON 의 decisions 에 tool=invest_with_gate 로 넣으면 실행기가 관문을 다시 거쳐 실행한다.")
 
 
+AD_CHECK_TOOL = {"name": "ad_check",
+                 "description": "광고 관문 시험만(실행 안 함). 통과하면 결정 JSON decisions 에 tool=ad_with_gate(같은 args)로 넣으면 실행기가 관문을 다시 거쳐 "
+                                "start_ad_campaign 을 하고 ads.json 에 기준 매출을 남긴다. 14일째·끝에 daily 가 회수율을 재서 0.5 미만이면 멈춘다.",
+                 "input_schema": {"type": "object", "required": ["campaign", "facilityId", "grossMargin", "expectedUplift", "bottleneck", "why"],
+                                  "properties": {
+                                      "campaign": {"type": "object", "description": "start_ad_campaign 인자 그대로: kind(branch|line|product), subject, "
+                                                   "target(b:<매체 id> 또는 default:<newspaper|radio|tv|internet>), days, dailyBudget, area{x,y,radius}(인터넷만)"},
+                                      "facilityId": {"type": "integer", "description": "광고로 매출을 올릴 우리 시설 id"},
+                                      "grossMargin": {"type": "number", "description": "그 시설 매출총이익률 0~0.8(추가 매출 중 남는 몫)"},
+                                      "expectedUplift": {"type": "number", "description": "기대 매출 증가율 0~0.3(서버 방문 배수 상한 1.3)"},
+                                      "bottleneck": {"type": "string", "description": "매출을 막는 게 방문·선호라는 숫자 근거(재고 남음, 정원 여유 등)"},
+                                      "why": {"type": "string"}}}}
+
+
 def tools_for(role):
     """그 담당이 볼 수 있는 도구 정의(Anthropic/MCP 형식). 총괄은 invest_with_gate 포함."""
     names = CHIEF_TOOLS if role == "chief" else sorted(set(ROLE_TOOLS[role]))
     out = game.tool_schemas(names)
     if role == "chief":
         out.append(GATE_CHECK_TOOL)
+        out.append(AD_CHECK_TOOL)
     return out
 
 
@@ -153,10 +171,17 @@ PROPOSAL_SCHEMA = {"type": "object", "additionalProperties": False, "required": 
 
 
 STRATEGY_SCHEMA = {"type": "object", "additionalProperties": False,
-                   "required": ["direction", "hypotheses", "experimentIdeas", "watch", "lessons"],
+                   "required": ["direction", "hypotheses", "checkedCandidates", "experimentIdeas", "watch", "lessons"],
                    "properties": {
                        "direction": {"type": "string", "description": "지금 회사 방향 2~3문장(숫자 근거)"},
                        "hypotheses": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+                       "checkedCandidates": {"type": "array", "maxItems": 5, "description": "도구로 숫자를 확인한 남은 후보 2~3개",
+                                             "items": {"type": "object", "additionalProperties": False,
+                                                       "required": ["candidate", "costEst", "demandEvidence", "verdict", "why"],
+                                                       "properties": {"candidate": {"type": "string"}, "costEst": {"type": "number"},
+                                                                      "demandEvidence": {"type": "string"},
+                                                                      "verdict": {"type": "string", "enum": ["experiment", "hold", "no"]},
+                                                                      "why": {"type": "string"}}}},
                        "experimentIdeas": {"type": "array", "maxItems": 5, "items": {"type": "object", "additionalProperties": False,
                            "required": ["what", "facility", "item", "hypothesis", "testDays", "successMetric", "demandEvidence", "monthlyProfit", "costEst", "why"],
                            "properties": {"what": {"type": "string"}, "facility": {"type": "string"}, "item": {"type": "string"},
@@ -178,7 +203,7 @@ FINANCE_SCHEMA = {"type": "object", "additionalProperties": False,
 
 CHIEF_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["decisions", "summary", "lesson"],
                 "properties": {
-                    "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 실험 판정은 judge_experiment, 그 밖엔 게임 행동 도구 이름",
+                    "decisions": {"type": "array", "description": "실행기가 이 순서대로 실행. 새 투자는 tool=invest_with_gate(args=관문 요청 전체), 광고는 tool=ad_with_gate(args=ad_check 와 같은 요청), 실험 판정은 judge_experiment, 그 밖엔 게임 행동 도구 이름",
                                   "items": {"type": "object", "additionalProperties": False, "required": ["tool", "args", "why"],
                                             "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "why": {"type": "string"}}}},
                     "summary": {"type": "string", "description": "결정 요약 한 단락(숫자 근거, 고르지 않은 큰 후보는 이유)"},

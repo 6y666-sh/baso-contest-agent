@@ -5,7 +5,7 @@
 - --dry(AGENT_DRY=1)면 아무것도 실행하지 않고 무엇을 하려 했는지만 기록."""
 import os, sys, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import game, policy
+import game, policy, ads
 
 DRY = os.environ.get("AGENT_DRY") == "1"
 EXTRA_ACT = {"apply_subsidy", "post_export", "set_delivery", "survey_facility", "survey_block"}  # ON_DEMAND 중 행동
@@ -38,8 +38,9 @@ def run(decisions, cycle=None):
     for i, d in enumerate(decisions or []):
         tool, args, why = d.get("tool"), d.get("args") or {}, d.get("why", "")
         key = (tool, json.dumps(args, sort_keys=True, ensure_ascii=False))
-        inner = args.get("tool") if tool == "invest_with_gate" else tool
-        miss = missing_args(inner, args.get("args") or {} if tool == "invest_with_gate" else args) if inner else []
+        inner = args.get("tool") if tool == "invest_with_gate" else ("start_ad_campaign" if tool == "ad_with_gate" else tool)
+        inner_args = (args.get("args") or {}) if tool == "invest_with_gate" else ((args.get("campaign") or {}) if tool == "ad_with_gate" else args)
+        miss = missing_args(inner, inner_args) if inner else []
         try:
             if key in seen:  # 같은 점검에서 같은 요청 두 번 보내지 않음
                 r = {"error": "같은 요청 중복 — 보내지 않음"}
@@ -47,6 +48,10 @@ def run(decisions, cycle=None):
                 r = {"error": f"{inner} 필수 값 빠짐: {miss} — 보내지 않음(도구 정의 확인)"}
             elif tool == "invest_with_gate":
                 r = game.invest_with_gate(args, dry=DRY)
+            elif tool == "ad_with_gate":
+                r = ads.ad_with_gate(args, dry=DRY)
+            elif tool in game.AD_GATED:
+                r = {"error": f"{tool} 는 ad_with_gate 로만"}
             elif tool == "judge_experiment":
                 r = policy.judge_experiment(args)
             elif tool in game.GATED:

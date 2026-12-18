@@ -113,7 +113,7 @@ def build(prev=None):
         pass
     try:  # 신사업 부서의 전략 메모: 총괄·담당이 매 점검 맨 먼저 읽는다
         st_memo = json.load(open(os.path.join(game.HERE, "strategy.json")))
-        s["strategy"] = {k: st_memo.get(k) for k in ("updatedDay", "direction", "hypotheses", "experimentIdeas", "watch", "lessons")}
+        s["strategy"] = {k: st_memo.get(k) for k in ("updatedDay", "direction", "hypotheses", "checkedCandidates", "experimentIdeas", "watch", "lessons")}
         if len(json.dumps(s["strategy"], ensure_ascii=False)) > 2500:
             s["strategy"]["experimentIdeas"] = (st_memo.get("experimentIdeas") or [])[:3]
     except Exception:
@@ -121,6 +121,11 @@ def build(prev=None):
     try:
         ex = json.load(open(os.path.join(game.HERE, "experiments.json")))
         s["experiments"] = [{k: e.get(k) for k in ("x", "y", "type", "item", "total", "successMetric", "judgeDay", "status")} for e in ex][-6:]
+    except Exception:
+        pass
+    try:
+        import ads
+        s["ads"] = ads.active_brief(s.get("day") or 0)
     except Exception:
         pass
     for k in ("doNotTouch", "day1", "cycleNo", "lastExecution"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다

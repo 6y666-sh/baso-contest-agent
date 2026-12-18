@@ -93,7 +93,7 @@ def main():
     except Exception:
         pass
     user = ("상태 요약:\n" + brief + "\n\n담당 제안(이번에 부른 담당: " + ", ".join(roles) + "):\n" + json.dumps(proposals, ensure_ascii=False) +
-            "\n\n너는 결정만 한다. 필요한 것만 조회하고, 새 투자는 gate_check 로 관문을 시험해 본 뒤 통과한 것만 decisions 에 tool=invest_with_gate 로 넣어라. "
+            "\n\n너는 결정만 한다. 필요한 것만 조회하고, 새 투자는 gate_check 로 관문을 시험해 본 뒤 통과한 것만 decisions 에 tool=invest_with_gate 로 넣어라. 광고는 ad_check 로 시험해 통과한 것만 tool=ad_with_gate 로. "
             "원칙(관문·회수·score 순·희소성)으로 고르고, 큰 후보가 없으면 작은 후보, 그것도 없으면 고금리 상환(repay_loan)·현금 보유. "
             "실행기가 decisions 를 순서대로 실행한다." + (" 첫 단계라 속도가 중요하다: 확인은 최소로." if fast else ""))
     r = llm.run("chief", SYSTEM, user, policy.CHIEF_SCHEMA, cycle=cid, dry=DRY)

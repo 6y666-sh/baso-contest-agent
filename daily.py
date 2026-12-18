@@ -9,7 +9,7 @@
 환경변수: DAILY_SELL=0 / DAILY_EQUIP=0 으로 끌 수 있음(다른 프로그램이 같은 일을 할 때만)."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import game, health
+import game, health, ads
 
 PATH = os.path.join(game.HERE, "sellstate.json")
 MINUP, MAXUP = 1.00, 1.20
@@ -207,7 +207,8 @@ def main():
     for name, fn, on in (("sell", lambda: sell(day, eco, ss), os.environ.get("DAILY_SELL", "1") != "0"),
                          ("equip", lambda: equip(day, eco, cash), os.environ.get("DAILY_EQUIP", "1") != "0"),
                          ("subsidy", lambda: subsidy(day), os.environ.get("DAILY_SUBSIDY", "1") != "0"),
-                         ("release", lambda: release(day, ss, eco), os.environ.get("DAILY_RELEASE", "1") != "0")):
+                         ("release", lambda: release(day, ss, eco), os.environ.get("DAILY_RELEASE", "1") != "0"),
+                         ("ads", lambda: ads.review(day), os.environ.get("DAILY_ADS", "1") != "0")):
         if not on or not health.enabled(name, day):
             continue
         try:
