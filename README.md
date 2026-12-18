@@ -14,7 +14,8 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 | llm.py | `claude -p` 호출(모델·effort·우리 프롬프트로 교체, 내장 도구 끔) + usage·modelUsage 토큰 로그 |
 | mcp_proxy.py | 헤드리스 Claude 가 보는 유일한 도구 서버(stdio MCP). 담당별 도구만 노출, 호출은 policy.execute |
 | policy.py | 담당 프롬프트·도구 권한·실행 규칙·제안 JSON 스키마 |
-| day1.py | 첫날 스캔: 빈 매장지 품질×시세 순위, 공급 0 진료과, 인력난 직군 |
+| day1.py | 첫날 스캔: 빈 매장지 품질×시세 순위(품질<50·인력 막힘·시세<0.9배는 depositsBlocked 로 뺌), 공급 0 진료과, 인력난 직군 |
+| contest_start.sh / contest_stop.sh | 대회 시작(끝 시각 설정·day1·잠자기 방지·수리 담당) / 종료(끄기·최종 보고) |
 | report.py | 토큰 보고: 점검당·담당별·캐시 비율·토큰 100만 개당 기업 가치 증가(원) |
 | gate.py | 투자 관문(룰북 v3.8 + 수익률>담보금리x2). 에이전트 안에서 돌고 바깥 파일에 기대지 않음 |
 | daily.py | 매일 운영(LLM 0): 산출물 판매(시장가 x1.00~1.20 지정가), 병원 장비 설치·부족분 매수(현금 5% 안쪽) |
@@ -25,16 +26,16 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 
 ## 대회 당일 순서
 ```bash
-export BASO_MCP_URL='https://cap.bluestar.games/mcp?token=<대회 회사 lnk_ 토큰>'   # 파일에 쓰지 않음
-claude --version   # Claude Code 로그인 확인(claude 실행 후 /login)
-rm -f state.json                     # 연습 상태 지우기
-export CONTEST_DAYS=210              # 대회 길이(게임일). 연습 시즌에선 빼면 시즌 남은 일수 사용
-python3 day1.py                      # 10:00 직후, 1~2분
-python3 agent.py                     # 첫 총괄 점검: day1 목록부터 관문 거쳐 선점
-rm -rf intel health.json sellstate.json apsweep_state.json backup   # 연습 기록 지우기
-nohup python3 repair.py > repair.out 2>&1 &   # 수리 담당이 loop.py 를 띄우고 17:00까지 지킴(loop.py 를 따로 띄우지 않음)
-python3 report.py                    # 수시로 토큰 보고
+export BASO_MCP_URL='https://cap.bluestar.games/mcp?token=<대회 회사 토큰>'   # 파일에 쓰지 않음
+claude --version            # Claude Code 로그인 확인(claude 실행 후 /login)
+bash contest_start.sh 17:00 # 10:00 직후. 연습 기록 archive/ 로 옮김 → CONTEST_END 설정 → day1 스캔 → caffeinate 로 잠자기 막고 repair.py 시작
+bash contest_stop.sh        # 17:00 뒤(또는 중단). 수리 담당·루프 끄고 logs/report-final-*.txt 저장
 ```
+- 전원 어댑터 연결 필수(caffeinate 는 덮개를 닫으면 못 막음). 덮개 열어 두기.
+- CONTEST_END(epoch)가 있으면 남은 일수를 시계로 계산하고, 그 시각이 지나면 루프가 스스로 끝난다.
+- 선점 단계 첫 점검: 담당을 부르지 않고 총괄이 day1 목록(관문에서 막힐 자리는 미리 뺌)을 바로 invest_with_gate 로 잡는다. 그 뒤엔 필요한 담당만 병렬로 부른다.
+- 사용 한도: Opus 가 한도에 걸리면 Sonnet, Sonnet 이 걸리면 Haiku 로 낮춰 다시 부른다(토큰 로그에 실제 모델 기록).
+- 30분마다 logs/report-YYYYMMDD-HHMM.txt 에 토큰·가치 보고를 남긴다.
 - 시험: `python3 agent.py --dry` 는 행동 도구를 실행하지 않고 기록만 한다.
 - 로그: logs/<KST 날짜>.jsonl (type: observation·judgment·decision·authority·evaluation·token).
 

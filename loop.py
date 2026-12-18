@@ -16,6 +16,19 @@ CHECK_EVERY_DAYS = int(os.environ.get("CHECK_EVERY_DAYS", "7"))
 FIRST_PHASE_EVERY = int(os.environ.get("FIRST_PHASE_EVERY", "2"))
 SWEEP_BEFORE = int(os.environ.get("SWEEP_BEFORE", "40"))
 AGENT_TIMEOUT = int(os.environ.get("AGENT_TIMEOUT", "2400"))
+REPORT_EVERY = int(os.environ.get("REPORT_EVERY", "1800"))  # 30분마다 토큰·가치 보고를 파일로(주인 @실행 12-18)
+
+
+def report():
+    """logs/report-<KST 시각>.txt 로 report.py 결과 저장. 대회 뒤 제출 자료."""
+    try:
+        out = subprocess.run([sys.executable, os.path.join(game.HERE, "report.py")], capture_output=True, text=True, timeout=60).stdout
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=9)
+        os.makedirs(game.LOG_DIR, exist_ok=True)
+        open(os.path.join(game.LOG_DIR, now.strftime("report-%Y%m%d-%H%M.txt")), "w").write(out)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"보고 저장 실패: {str(e)[:200]}"})
 
 
 def step(name, script, day, timeout):
@@ -37,7 +50,12 @@ def step(name, script, day, timeout):
 def main():
     no_llm = "--no-llm" in sys.argv
     last_check = -999
+    last_report = time.time()
     while True:
+        if state.CONTEST_END and time.time() >= float(state.CONTEST_END):
+            report(); break  # 17:00 시계 기준 종료
+        if time.time() - last_report >= REPORT_EVERY:
+            report(); last_report = time.time()
         health.beat("state")
         prev = state.load()
         s = state.build(prev); state.save(s); health.backup()
@@ -46,12 +64,16 @@ def main():
         game.log({"type": "observation", "role": "auto", "day": day, "cash": s["cash"], "value": s["value"],
                   "signals": s["signals"], "llmTokens": 0, "gameCalls": game.calls_made()})
         if s["daysLeft"] is not None and s["daysLeft"] <= 0:
-            break
-        step("daily", "daily.py", day, 180)
-        every = FIRST_PHASE_EVERY if day - s["startDay"] < 15 else CHECK_EVERY_DAYS
+            report(); break
+        if s.get("phase") != "선점":  # 선점 단계에선 자리 잡기가 판매보다 급해서 총괄을 먼저
+            step("daily", "daily.py", day, 180)
+        # 선점 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다(초반 속도 집중)
+        every = 1 if s.get("phase") == "선점" else FIRST_PHASE_EVERY if day - s["startDay"] < 15 else CHECK_EVERY_DAYS
         if not no_llm and (s["signals"] or day - last_check >= every):
             step("agent", "agent.py", day, AGENT_TIMEOUT)
             last_check = day
+        if s.get("phase") == "선점":
+            step("daily", "daily.py", day, 180)
         # 하루 마감 직전까지 기다렸다가 남은 행동력 소진
         g = {}
         try:

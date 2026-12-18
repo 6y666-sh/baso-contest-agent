@@ -37,21 +37,40 @@ def main():
                       "spotSell": m.get("spotSell"), "score": round(score, 3)})
     free = [c for c in cands if not c["owner"]]
     free.sort(key=lambda c: -c["score"])
+    lab = game.raw_call("get_labor_market").get("jobs", {})
+    # 첫날 속도(12-18 @실행): 관문에서 어차피 막힐 자리는 총괄에게 넘기지 않는다(품질<50, 인력 막힘, 시세<0.9배).
+    # 회사 69 리허설: 1위 후보가 품질 18 구리였고, 광업 인력(실업 1%, 미충원 1452)에 모두 막혔음.
+    def job_of(d):
+        return "mining" if d["kind"] in ("광산", "유정") else "primary"
+    def pre_block(d):
+        j = lab.get(job_of(d)) or {}
+        why = []
+        if d["quality"] < 50:
+            why.append(f"품질 {d['quality']}<50")
+        if j and j.get("unemployment", 9) < 2 and j.get("unfilled", 0) > 50:
+            why.append(f"{job_of(d)} 인력 막힘(실업 {j['unemployment']}%, 미충원 {j['unfilled']})")
+        if (d["priceRatio"] or 0) < 0.9:
+            why.append(f"시세 {d['priceRatio']}배<0.9")
+        return why
+    for c in free:
+        c["job"] = job_of(c)
+        c["preBlock"] = pre_block(c)
+    ready = [c for c in free if not c["preBlock"]]
+    blocked = [{"resource": c["resource"], "x": c["x"], "y": c["y"], "why": c["preBlock"]} for c in free if c["preBlock"]][:5]
 
     med = game.raw_call("get_medical_market")
     gaps = sorted([{"specialty": s["specialty"], "demand": s["demand"], "playerClinics": s["playerClinics"],
                     "unserved": s["demand"] - s["playerClinics"]} for s in med.get("specialties", [])],
                   key=lambda s: -s["unserved"])
-    lab = game.raw_call("get_labor_market").get("jobs", {})
     tight = {k: {"unemployment": v["unemployment"], "unfilled": v["unfilled"], "wage": v["wage"]}
              for k, v in lab.items() if v["unemployment"] < 4 or v["unfilled"] > 0}
 
     s = state.load() or state.build()
-    s["day1"] = {"deposits": free[:10], "medicalGaps": gaps[:8], "tightLabor": tight,
+    s["day1"] = {"deposits": ready[:10], "depositsBlocked": blocked, "medicalGaps": gaps[:8], "tightLabor": tight,
                  "cancerFee": med.get("cancer", {}).get("fee"), "erGapBlocks": len(med.get("hospital", {}).get("erGapBlocks", []))}
     state.save(s)
     game.set_cycle(f"d{s['day']}-day1")
-    game.log({"type": "observation", "role": "day1", "topDeposits": free[:5], "medicalGaps": gaps[:5], "llmTokens": 0})
+    game.log({"type": "observation", "role": "day1", "topDeposits": ready[:5], "blocked": blocked, "medicalGaps": gaps[:5], "llmTokens": 0})
     print(json.dumps(s["day1"], ensure_ascii=False, indent=1)[:4000])
 
 

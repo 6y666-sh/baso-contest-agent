@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """BASO 게임 MCP 호출 래퍼: 도구 화이트리스트, 조회/행동 구분, 4단계 확인, 로그.
 환경변수 BASO_MCP_URL 에 대회 회사 연결 주소(…/mcp?token=lnk_…)를 넣는다. 토큰은 파일에 쓰지 않는다."""
-import json, os, time, urllib.request, datetime, uuid
+import json, os, time, urllib.request, datetime, uuid, threading
+_log_lock = threading.Lock()
 
 URL = os.environ.get("BASO_MCP_URL", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,16 +11,18 @@ LOG_DIR = os.path.join(HERE, "logs")
 # ---- 도구 세트 (계획 11-3) ----
 READ = {  # 행동력 없음 또는 조회 전용
     "state": ["get_status", "get_economy", "get_company_report", "get_facility_finance", "get_credit"],
-    "market": ["get_rules", "get_market", "get_catalog", "get_map_overview", "get_medical_market", "get_labor_market", "get_ranking"],
+    "market": ["get_rules", "get_market", "get_catalog", "get_map_overview", "get_medical_market", "get_labor_market", "get_ranking",
+               "get_software_market"],
     "deal": ["get_world", "get_mail", "get_contracts"],
 }
 ACT = {  # 담당별 권한
-    "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale"],
+    "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale",
+               "release_project", "set_software_pricing"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
     "finance": ["take_loan", "repay_loan"],
     "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment"],
     "deal": ["send_mail", "respond_contract"],
 }
-ON_DEMAND = ["survey_facility", "survey_block", "quote_land", "post_export", "set_delivery", "apply_subsidy",
+ON_DEMAND = ["survey_facility", "survey_block", "quote_land", "post_export", "set_delivery", "apply_subsidy", "list_subsidy_programs",
              "get_trade_log", "get_staff", "get_block", "wait_for_next_day", "get_listings"]
 ALL_READ = [t for v in READ.values() for t in v]
 ALL_ACT = [t for v in ACT.values() for t in v]
@@ -50,7 +53,7 @@ def log(entry):
     rec = {"t": now.strftime("%Y-%m-%d %H:%M:%S KST"), "cycle": _cycle["id"],
            "logId": "C" + now.strftime("%m%d%H%M%S") + uuid.uuid4().hex[:4], "rulebook": "v3.8"}
     rec.update(entry)
-    with open(os.path.join(LOG_DIR, now.strftime("%Y-%m-%d") + ".jsonl"), "a") as f:
+    with _log_lock, open(os.path.join(LOG_DIR, now.strftime("%Y-%m-%d") + ".jsonl"), "a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec["logId"]
 
@@ -101,6 +104,10 @@ def call(tool, args=None, role="chief"):
             import intel
             intel.record(res, by=role)
         return res
+    block = hard_rules(tool, args or {})
+    if block:
+        log({"type": "authority", "role": role, "tool": tool, "args": args, "result": "차단", "rule": block})
+        return {"error": block}
     pre = None
     if tool in PRECHECK:
         t, f = PRECHECK[tool]
@@ -115,6 +122,29 @@ def call(tool, args=None, role="chief"):
         log({"type": "evaluation", "subtype": "lesson", "role": role,
              "note": f"{tool} 실패: {str(res)[:300]}. 같은 조건 재시도 금지, 원인 읽고 조건 바꿔 한 번만."})
     return {"result": res, "verify": _brief(after)}
+
+
+def hard_rules(tool, a):
+    """주인님 원칙 중 코드로 강제하는 것(12-18 @실행). 걸리면 사유 문자열, 아니면 None."""
+    if tool == "spot_trade" and a.get("side") == "sell" and a.get("limitPrice"):
+        # 허점 금지(L-15): NPC 는 시장가 5배까지 받아 주지만 우리는 시장가 +20% 안쪽에서만 판다(주인 결정 12-17)
+        it = (raw_call("get_market", {"item": a.get("item"), "days": 2}).get("items") or [{}])[0]
+        p = it.get("price")
+        if not p:
+            return f"{a.get('item')} 시장가를 못 읽어 매도 호가를 확인할 수 없음 → 하지 않음"
+        if a["limitPrice"] > p * 1.2 + 1e-9:
+            return f"매도 호가 {a['limitPrice']} 가 시장가 {p} 의 1.2배 초과(허점 금지 규칙) → 거절"
+    if tool == "take_loan":
+        # 고금리 먼저 상환: 지금 갚을 수 있는 더 비싼 기존 대출이 있으면 새 대출 대신 그걸 먼저 갚는다
+        rate = (raw_call("get_credit").get("rates") or {}).get(a.get("kind"))
+        cash = raw_call("get_status")["company"]["cash"]
+        for l in raw_call("get_economy").get("loans") or []:
+            r = l.get("rate") or l.get("interestRate") or 0
+            bal = l.get("balance") or l.get("principal") or l.get("amount") or 0
+            lid = l.get("id") or l.get("loanId")
+            if rate is not None and r > rate and bal and cash >= bal:
+                return f"기존 대출 {lid}(금리 {r:.2%}, 잔액 {bal:,.0f})가 새 대출 금리 {rate:.2%}보다 비싸고 현금으로 갚을 수 있음 → 먼저 repay_loan"
+    return None
 
 
 def _brief(x):

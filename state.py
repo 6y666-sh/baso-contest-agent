@@ -5,7 +5,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import game
 
 PATH = os.path.join(game.HERE, "state.json")
-CONTEST_DAYS = os.environ.get("CONTEST_DAYS")  # 대회 날엔 210. 없으면 시즌 남은 일수(fullDaysLeft)를 쓴다
+CONTEST_DAYS = os.environ.get("CONTEST_DAYS")  # 게임일로 정할 때만. 대회 날엔 CONTEST_END 를 쓴다
+CONTEST_END = os.environ.get("CONTEST_END")    # 대회 끝 시각(epoch 초). contest_start.sh 가 그날 17:00 KST 로 넣는다(주인 @실행 12-18)
+SEC_PER_DAY = float(os.environ.get("SEC_PER_DAY", "120"))  # 게임 하루 = 실제 2분
+
+
+def seconds_left():
+    import time
+    return float(CONTEST_END) - time.time() if CONTEST_END else None
 
 
 def build(prev=None):
@@ -22,8 +29,13 @@ def build(prev=None):
     eco_loans = game.raw_call("get_economy").get("loans")  # loanId 포함(repay_loan 에 필요)
     cash = st["company"]["cash"]
     season_left = st.get("season", {}).get("fullDaysLeft")
-    left = int(CONTEST_DAYS) - (day - start) if CONTEST_DAYS else season_left
-    if CONTEST_DAYS and season_left is not None:
+    if CONTEST_END:  # 시계 기준: 남은 실제 시간을 게임일로(게임 속도가 달라도 17:00 에 맞춰 단계가 바뀜)
+        left = int(seconds_left() // SEC_PER_DAY)
+    elif CONTEST_DAYS:
+        left = int(CONTEST_DAYS) - (day - start)
+    else:
+        left = season_left
+    if (CONTEST_END or CONTEST_DAYS) and season_left is not None:
         left = min(left, season_left)
     s = {
         "day": day, "startDay": start, "daysLeft": left,
@@ -57,16 +69,87 @@ def build(prev=None):
         sig += health.signals()  # 자동 작업 멈춤, 판매 체결률 저하
     except Exception:
         pass
+    try:
+        sig += software_signals(s, prev)  # SW 개발 진행·출시 가능(주인 @실행 12-18: 출시는 총괄이 결정)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"SW 감시 오류: {str(e)[:200]}"})
+    try:
+        sig += exit_signals(s, fac, prev)  # 손절 신호(I-9, 주인 12-18 @실행)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"손절 감시 오류: {str(e)[:200]}"})
     s["signals"] = sig
     try:
         import intel
         s["competitors"] = intel.summary()  # 경쟁사 장부 요약: 총괄은 점검마다 읽고 결론 한 줄
     except Exception:
         pass
-    for k in ("doNotTouch", "day1"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
+    for k in ("doNotTouch", "day1", "cycleNo"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
         if prev and k in prev:
             s[k] = prev[k]
     return s
+
+
+def software_signals(s, prev):
+    """내 SW 프로젝트 진행을 상태 요약에 넣고, 출시 가능해질 때와 다듬기가 상한에 닿을 때 한 번씩 총괄을 깨운다."""
+    m = game.raw_call("get_software_market")
+    pmax = (m.get("rules") or {}).get("polishMax", 0.5)
+    sent = dict((prev or {}).get("swSignaled") or {})
+    out, projs = [], []
+    for p in ((m.get("mine") or {}).get("projects") or []):
+        projs.append({k: p.get(k) for k in ("id", "name", "kind", "scale", "state", "progress", "effort", "polish", "canRelease")})
+        if p.get("state") != "dev" or not p.get("canRelease"):
+            continue
+        key = str(p["id"])
+        if sent.get(key) is None:
+            out.append(f"SW 출시 가능: {p['name']}(id {p['id']}) 공수 다 참, 다듬기 {p.get('polish')}/{pmax}. 지금 출시할지 더 다듬을지 결정")
+            sent[key] = "ready"
+        elif sent[key] == "ready" and (p.get("polish") or 0) >= pmax * 0.98:
+            out.append(f"SW 다듬기 상한: {p['name']}(id {p['id']}) 더 미뤄도 품질이 안 오름 → 출시 결정")
+            sent[key] = "max"
+    s["software"] = {"projects": projs, "polishMax": pmax,
+                     "exportQuality": ((m.get("rules") or {}).get("market") or {}).get("exportQualityNow")}
+    s["swSignaled"] = sent
+    return out
+
+
+EXIT_DAYS = 15  # 조건이 15게임일 이어지면 신호(그 뒤 15일마다 다시)
+
+
+def exit_signals(s, fac, prev):
+    """손절 신호: 투자 때 적은 퇴출 조건(exitrules.json) 또는 기본 조건(30일 순이익 < 0)이 15게임일 이어지면 총괄을 깨운다.
+    가동 초기(checkAfterDay 전, 기본은 첫 30일)는 감시하지 않는다. 결정(매각 등)은 총괄이 한다."""
+    try:
+        rules = json.load(open(os.path.join(game.HERE, "exitrules.json")))
+    except Exception:
+        rules = {}
+    watch = dict((prev or {}).get("exitWatch") or {})
+    first = dict((prev or {}).get("firstSeen") or {})
+    out, ratios = [], {}
+    for f in fac:
+        key = f"{f.get('x')},{f.get('y')}"
+        first.setdefault(key, s["day"])
+        r = rules.get(key, {})
+        after = r.get("checkAfterDay", first[key] + 30)
+        if s["day"] < after:
+            watch.pop(key, None); continue
+        why = []
+        if (f.get("periodProfit") or 0) < r.get("minMonthlyProfit", 0):
+            why.append(f"30일 순이익 {f.get('periodProfit'):,.0f} < {r.get('minMonthlyProfit', 0):,.0f}")
+        item, lo = r.get("item"), r.get("minPriceRatio")
+        if item and lo:
+            if item not in ratios:
+                it = (game.raw_call("get_market", {"item": item, "days": 31}).get("items") or [{}])[0]
+                h = it.get("history") or []
+                ratios[item] = (it.get("ratio"), (h[-1][1] < h[0][1]) if len(h) > 1 else False)
+            ratio, falling = ratios[item]
+            if ratio is not None and ratio < lo and falling:
+                why.append(f"{item} 시세 {ratio}배 < {lo}배, 30일 하락")
+        n = watch.get(key, 0) + 1 if why else 0
+        watch[key] = n
+        if n and n % EXIT_DAYS == 0:
+            out.append(f"손절 검토: 시설 {f.get('buildingId')} {f.get('type')} ({key}) — {'; '.join(why)} 가 {n}일째")
+    s["exitWatch"], s["firstSeen"] = watch, first
+    return out
 
 
 def save(s):
