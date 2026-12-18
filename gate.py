@@ -162,13 +162,59 @@ def payback(req, total, rep):
     return ok, note, round(gain / total, 4) if total else 0
 
 
+LABOR_QUEUE_MAX = 50  # 실업 2% 미만 직군에서 도시 미충원 + 우리 필요 인원 상한(v3.8 인력 문턱)
+# 우리 시설이 없을 때 쓰는 의료 필요 인원(우리 시설 실측: 종합병원 중형 전문의 최소 50·간호사 150, 의원 중형 의사 최소 3·간호사 의사당 2)
+MED_DEFAULT = {('hospital', 'medium'): {'specialist': 50, 'nurse': 150}, ('hospital', 'large'): {'specialist': 200, 'nurse': 600},
+               ('clinic', 'medium'): {'doctor': 3, 'nurse': 6}, ('clinic', 'small'): {'doctor': 1, 'nurse': 2}}
+MED_JOB = {'hospital': 'specialist', 'clinic': 'doctor', 'beauty_clinic': 'doctor', 'plastic_surgery': 'doctor'}
+
+
+def medical_need(req):
+    """병원·의원이면 {'what','need':{직군:인원},'basis'} — 같은 종류·규모 우리 시설의 최소 인원과 간호사 비율, 없으면 MED_DEFAULT."""
+    a = req.get('args', {})
+    if req.get('tool') == 'lease_clinic':
+        typ, size = a.get('type', 'clinic'), a.get('size', 'medium')
+    elif req.get('tool') in ('build', 'upgrade_building') and a.get('type') == 'hospital':
+        typ, size = 'hospital', a.get('size', 'medium')
+    else:
+        return None
+    job = MED_JOB.get(typ, 'doctor')
+    for b in call('get_economy').get('buildings') or []:
+        c = b.get('crew') or {}
+        if b.get('type') == typ and b.get('size') == size and c.get('job') == job and c.get('min'):
+            n = c.get('nurses') or {}
+            per = (n.get('need') or 0) / max(1, c.get('target') or c['min'])
+            return {'what': f'{typ} {size}', 'need': {job: c['min'], 'nurse': round(per * c['min'])},
+                    'basis': f"우리 시설 {b['id']} 실측"}
+    d = MED_DEFAULT.get(('clinic' if typ != 'hospital' else 'hospital', size))
+    if not d:
+        return {'what': f'{typ} {size}', 'need': {job: LABOR_QUEUE_MAX + 1}, 'basis': '필요 인원 모름 — 보수적으로 차단'}
+    return {'what': f'{typ} {size}', 'need': dict(d), 'basis': '기본표(중형은 우리 시설 실측, 그 외 추정)'}
+
+
 def run(req, dry=False):
     req = dict(req)
     res = {}
 
     # 1. 인력
     job = req.get('job')
-    if job:
+    med = medical_need(req)
+    if med:
+        # 병원·의원(주인 @실행 12-18): 필요한 직군 모두, 필요 인원 > 채울 수 있는 인원이면 차단.
+        # 채울 수 있는 인원 = 실업 2% 이상이면 여유 있음, 2% 미만이면 (50 - 도시 미충원) 까지(기존 문턱과 같은 기준)
+        jobs = call('get_labor_market')['jobs']
+        bad, notes = [], []
+        for jb, need in med['need'].items():
+            j = jobs.get(jb)
+            if j is None:
+                bad.append(f'{jb} 직군 없음'); continue
+            u, unf = j['unemployment'], j['unfilled']
+            room = None if u >= 2 else max(0, LABOR_QUEUE_MAX - unf)
+            notes.append(f"{jb} 필요 {need}명(실업 {u}%, 미충원 {unf}, 채울 수 있음 {'여유' if room is None else str(room) + '명'})")
+            if room is not None and need > room:
+                bad.append(f'{jb} 필요 {need} > 채울 수 있음 {room}')
+        res['labor'] = (not bad, f"{med['what']} 기준({med['basis']}): " + '; '.join(notes) + (' — 차단: ' + '; '.join(bad) if bad else ''))
+    elif job:
         j = call('get_labor_market')['jobs'].get(job)
         if j is None:
             res['labor'] = (False, f'직군 {job} 없음')
