@@ -28,7 +28,8 @@ def sell(day, eco, ss):
     items = set(ss.setdefault("_items", [])) | set(prod)
     ss["_items"] = sorted(items)
     done, errs = [], []
-    for item in sorted(items - NOT_FOR_SALE):
+    skip = game.skip_items(day)  # 복구 담당이 잠시 건너뛰게 한 품목(그 품목만 계속 실패할 때)
+    for item in sorted(items - NOT_FOR_SALE - set(skip)):
         q = int(inv.get(item, 0) or 0)
         s = ss.setdefault(item, {"up": 1.10, "lastQty": 0, "lastDay": None})
         if s["lastDay"] is not None and s["lastDay"] < day and s["lastQty"] > 0:

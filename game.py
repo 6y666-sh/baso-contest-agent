@@ -77,6 +77,38 @@ def _rpc(method, params, timeout=90):
 
 RETRY_WAIT = (3, 8)  # 일시 오류 재시도 간격(초), 2번 다시 시도(주인 @실행 12-18)
 
+# ---- 복구 담당(doctor.py)이 조정할 수 있는 설정값(주인 @실행 12-18) ----
+# 이름: (기본값, 최소, 최대). 기본값 ±50% 안(총괄 호출 간격 늘리기·안전 모드는 비용·안전용 예외). 환경변수가 있으면 그게 기본값.
+TUN_FILE = os.path.join(HERE, "tunables.json")
+TUN = {"SWEEP_BEFORE": (40, 20, 60), "DAILY_TIMEOUT": (180, 90, 270), "APSWEEP_TIMEOUT": (120, 60, 180),
+       "RETRY_SCALE": (1.0, 0.5, 1.5), "CHIEF_EXTRA_GAP": (0, 0, 7), "SAFE_MODE": (0, 0, 1)}
+
+
+def tunables():
+    try:
+        with open(TUN_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def tun(name):
+    """설정값: tunables.json 값(범위로 자름) > 환경변수 > 기본값."""
+    d, lo, hi = TUN[name]
+    base = type(d)(os.environ.get(name, d))
+    v = (tunables().get("values") or {}).get(name)
+    if v is None:
+        return base
+    try:
+        return type(d)(min(hi, max(lo, float(v))))
+    except Exception:
+        return base
+
+
+def skip_items(day):
+    """복구 담당이 잠시 판매를 건너뛰게 한 품목(그 품목만 계속 실패할 때): {item: untilDay}."""
+    return {k: u for k, u in (tunables().get("skipSell") or {}).items() if day is None or u > day}
+
 
 def _transient(e):
     import urllib.error, socket
@@ -102,7 +134,7 @@ def raw_call(tool, args=None):
                 return {"error": f"{tool} 일시 오류({str(e)[:80]}). 행동은 중복 위험이 있어 다시 보내지 않음 — 상태를 조회해 반영 여부 확인 후 판단"}
             if i == tries - 1:
                 return {"error": f"{tool} 일시 오류 {tries}번: {str(e)[:120]}"}
-            time.sleep(RETRY_WAIT[i])
+            time.sleep(RETRY_WAIT[i] * tun("RETRY_SCALE"))
     if "error" in d:
         return {"error": d["error"]}
     texts = [c.get("text", "") for c in d["result"].get("content", [])]
@@ -267,7 +299,7 @@ def _server_tools():
             err = e
             if not _transient(e) or i >= len(RETRY_WAIT):
                 break
-            time.sleep(RETRY_WAIT[i])
+            time.sleep(RETRY_WAIT[i] * tun("RETRY_SCALE"))
     if old and old.get("tools"):
         log({"type": "evaluation", "subtype": "lesson", "role": "system",
              "note": f"tools/list 실패, 저장된 도구 목록 사용: {str(err)[:200]}"})

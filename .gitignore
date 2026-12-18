@@ -8,3 +8,6 @@ intel/
 tools_cache.json
 sw_hold.json
 ads.json
+tunables.json
+doctor.json
+doctor.out

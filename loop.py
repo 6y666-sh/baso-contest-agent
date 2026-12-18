@@ -117,7 +117,8 @@ def main():
                   "signals": s["signals"], "llmTokens": 0, "gameCalls": game.calls_made()})
         if s["daysLeft"] is not None and s["daysLeft"] <= 0:
             report(); break
-        if not no_llm and strategy_due(s):  # 신사업 부서: 뒤에서 돌고 루프는 기다리지 않음
+        safe = game.tun("SAFE_MODE") == 1  # 복구 담당이 켠 안전 모드: 판매·마감만, 총괄·신사업·대외는 쉼
+        if not no_llm and not safe and strategy_due(s):  # 신사업 부서: 뒤에서 돌고 루프는 기다리지 않음
             try:
                 subprocess.Popen([sys.executable, os.path.join(game.HERE, "strategy.py")],
                                  stdout=open(os.path.join(game.HERE, "logs", "strategy.out"), "a"), stderr=subprocess.STDOUT,
@@ -125,17 +126,18 @@ def main():
                 game.log({"type": "observation", "role": "auto", "note": "신사업 부서 시작", "day": day})
             except Exception as e:
                 game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"신사업 부서 시작 실패: {str(e)[:200]}"})
-        step("daily", "daily.py", day, 180)
+        step("daily", "daily.py", day, game.tun("DAILY_TIMEOUT"))
         # 첫 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다. 돈이 걸린 신호면 바로(총괄 점검은 뒤에서, 겹치지 않게)
         every = 1 if s.get("phase") == "선점" else FIRST_PHASE_EVERY if day - s["startDay"] < 15 else CHECK_EVERY_DAYS
         sig = " ".join(s["signals"] or [])
         money = sorted(x for x in (s["signals"] or []) if any(w in x for w in CHIEF_WORDS))
         new_money = [x for x in money if x not in last_money]  # 같은 신호가 며칠 이어져도 한 번만 깨움
-        if not no_llm and not bg_running("agent") and (new_money or day - last_check >= every):
+        every += game.tun("CHIEF_EXTRA_GAP")  # 비용 초과 때 복구 담당이 늘림
+        if not no_llm and not safe and not bg_running("agent") and (new_money or day - last_check >= every):
             bg_start("agent", [])
             last_check = day
             last_money = money
-        if not no_llm and "메일" in sig and not bg_running("deal") and not bg_running("agent") \
+        if not no_llm and not safe and "메일" in sig and not bg_running("deal") and not bg_running("agent") \
                 and not os.path.exists(os.path.join(game.HERE, "pending_deal.json")):
             bg_start("deal", ["--deal-only"])
         # 하루 마감 직전까지 기다렸다가 남은 행동력 소진
@@ -144,9 +146,10 @@ def main():
             for _ in range(30):
                 health.beat("wait-sweep", day)
                 g = game.raw_call("get_status")["gameDate"]
-                if g.get("secondsToNextDay", 0) <= SWEEP_BEFORE:
+                sb = game.tun("SWEEP_BEFORE")
+                if g.get("secondsToNextDay", 0) <= sb:
                     break
-                time.sleep(max(1, min(20, g["secondsToNextDay"] - SWEEP_BEFORE)))
+                time.sleep(max(1, min(20, g["secondsToNextDay"] - sb)))
         except Exception as e:
             game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"대기 중 오류: {str(e)[:200]}"})
         # 총괄 점검이 하루(약 2분)보다 길면 날이 바뀌어 있으므로, 며칠이든 그날 마감 전에 소진한다(맥 시험에서 발견)
@@ -156,7 +159,7 @@ def main():
             game.log({"type": "observation", "role": "auto", "day": swept,
                       "note": f"{day}일차 마감을 놓침 — 소진 없이 {swept}일차 판매부터", "llmTokens": 0})
             continue
-        step("apsweep", "apsweep.py", swept, 120)
+        step("apsweep", "apsweep.py", swept, game.tun("APSWEEP_TIMEOUT"))
         # 소진이 길어 이미 날이 바뀌었으면 다음 날을 또 기다리지 않는다(기다리면 하루를 통째로 건너뜀, 주인 @실행 12-18)
         try:
             now_day = game.raw_call("get_status")["gameDate"]["dayIndex"]

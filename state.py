@@ -91,6 +91,8 @@ def build(prev=None):
     try:
         import health
         sig += health.signals()  # 자동 작업 멈춤, 판매 체결률 저하
+        import doctor
+        sig += doctor.signals()  # 복구 담당 미해결 알림
     except Exception:
         pass
     try:
