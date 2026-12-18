@@ -149,6 +149,13 @@ def software_signals(s, prev):
     s["software"] = {"projects": projs, "polishMax": pmax,
                      "exportQuality": ((m.get("rules") or {}).get("market") or {}).get("exportQualityNow")}
     s["swSignaled"] = sent
+    try:  # 자동 출시가 경쟁작 하위 25%에 못 미쳐 멈춘 프로젝트 → 총괄 판단(출시 또는 cancel_project)
+        hold = json.load(open(os.path.join(game.HERE, "sw_hold.json")))
+    except Exception:
+        hold = {}
+    for k, h in hold.items():
+        out.append(f"SW 출시 판단 필요: {h.get('name')}(id {k}) 다듬기 끝, 예측 품질 {h.get('q')} < 경쟁 하위25% {h.get('p25')}(중앙값 {h.get('p50')}). "
+                   f"release_project 또는 cancel_project 결정(3일 안에 없으면 자동 출시)")
     return out
 
 

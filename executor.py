@@ -11,12 +11,41 @@ DRY = os.environ.get("AGENT_DRY") == "1"
 EXTRA_ACT = {"apply_subsidy", "post_export", "set_delivery", "survey_facility", "survey_block"}  # ON_DEMAND 중 행동
 
 
+def has_error(r):
+    """서버 응답 속 오류까지 실패로 본다(주인 @실행 12-18): r.error, r.passed False, r.result.error, r.result.result.error."""
+    if not isinstance(r, dict):
+        return False
+    if "error" in r or r.get("passed") is False:
+        return True
+    res = r.get("result")
+    if isinstance(res, dict):
+        return has_error(res) if ("error" in res or "result" in res) else False
+    return False
+
+
+def missing_args(tool, args):
+    """서버 도구 정의의 required 중 빠진 값(보내기 전에 막음, 예: post_sale minPrice)."""
+    try:
+        t = next((x for x in game._server_tools() if x.get("name") == tool), None)
+    except Exception:
+        return []
+    req = ((t or {}).get("inputSchema") or {}).get("required") or []
+    return [k for k in req if args.get(k) is None]
+
+
 def run(decisions, cycle=None):
-    out = []
+    out, seen = [], set()
     for i, d in enumerate(decisions or []):
         tool, args, why = d.get("tool"), d.get("args") or {}, d.get("why", "")
+        key = (tool, json.dumps(args, sort_keys=True, ensure_ascii=False))
+        inner = args.get("tool") if tool == "invest_with_gate" else tool
+        miss = missing_args(inner, args.get("args") or {} if tool == "invest_with_gate" else args) if inner else []
         try:
-            if tool == "invest_with_gate":
+            if key in seen:  # 같은 점검에서 같은 요청 두 번 보내지 않음
+                r = {"error": "같은 요청 중복 — 보내지 않음"}
+            elif miss:
+                r = {"error": f"{inner} 필수 값 빠짐: {miss} — 보내지 않음(도구 정의 확인)"}
+            elif tool == "invest_with_gate":
                 r = game.invest_with_gate(args, dry=DRY)
             elif tool == "judge_experiment":
                 r = policy.judge_experiment(args)
@@ -31,11 +60,13 @@ def run(decisions, cycle=None):
                 r = {"error": f"{tool} 는 실행기가 다루지 않음(조회는 총괄이 직접)"}
         except Exception as e:
             r = {"error": f"실행 오류: {str(e)[:200]}"}
-        ok = not (isinstance(r, dict) and ("error" in r or r.get("passed") is False))
-        rec = {"i": i, "tool": tool, "ok": ok, "why": why[:200], "result": str(r)[:300]}
+        seen.add(key)
+        ok = not has_error(r)
+        res_txt = str(r.get("result") if isinstance(r, dict) and "result" in r else r)  # 관문 문구보다 실행 결과를 먼저 남김
+        rec = {"i": i, "tool": tool, "ok": ok, "why": why[:200], "result": res_txt[:300]}
         out.append(rec)
         game.log({"type": "decision", "role": "executor", "tool": tool, "args": args, "ok": ok, "why": why[:300],
-                  "result": str(r)[:400], "dry": DRY, "llmTokens": 0})
+                  "result": res_txt[:600], "gate": (r.get("lines") if isinstance(r, dict) else None), "dry": DRY, "llmTokens": 0})
     return out
 
 

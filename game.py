@@ -17,7 +17,7 @@ READ = {  # 행동력 없음 또는 조회 전용
 }
 ACT = {  # 담당별 권한
     "invest": ["buy_land", "build", "configure_building", "upgrade_building", "lease_clinic", "post_sale",
-               "release_project", "set_software_pricing"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
+               "release_project", "cancel_project", "set_software_pricing"],  # SW 출시는 총괄이 결정(주인 @실행 12-18)
     "finance": ["take_loan", "repay_loan"],
     "ops": ["spot_trade", "post_listing", "hire", "update_employee", "install_medical_equipment"],
     "deal": ["send_mail", "respond_contract"],

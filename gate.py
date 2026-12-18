@@ -369,6 +369,17 @@ def run(req, dry=False):
     ok8 = isinstance(ex, dict) and isinstance(ex.get('minMonthlyProfit'), (int, float))
     res['exit'] = (ok8, f"퇴출 조건: 30일 순이익 < {ex.get('minMonthlyProfit')}" + (f", 시세 < {ex.get('minPriceRatio')}배+하락" if ex.get('minPriceRatio') else '') if ok8 else 'exitRule.minMonthlyProfit 없음 — 퇴출 조건 없이 투자 금지')
 
+    # 13. 임차 자리(I-10, 주인 @실행 12-18): 의원 임차는 그 상가에 빈 자리·임차 가능 자리·업종·규모가 맞아야
+    if req.get('tool') == 'lease_clinic':
+        a0 = req.get('args', {})
+        try:
+            h = call('get_retail_building', {'hostId': a0.get('hostId')})
+            okh = (h.get('free') or 0) > 0 and (h.get('leasable') or 0) > 0 \
+                and a0.get('type', 'clinic') in (h.get('types') or []) and a0.get('size', 'medium') in (h.get('sizes') or [])
+            res['host'] = (okh, f"상가 {a0.get('hostId')} 집주인 {h.get('ownerId')}, 자리 {h.get('units')} 중 빈 자리 {h.get('free')}, 임차 가능 {h.get('leasable')}, 업종 {h.get('types')}, 규모 {h.get('sizes')}")
+        except Exception as e:
+            res['host'] = (False, f"상가 {a0.get('hostId')} 확인 실패: {str(e)[:150]} — 차단")
+
     # 9. 매장지 품질(I-0 #9, 주인 12-18 @실행): 광산·유정은 그 자리 매장지 품질 50 미만이면 차단
     a = req.get('args', {})
     if req.get('tool') == 'build' and a.get('type') in ('mine', 'oilwell'):
@@ -454,7 +465,8 @@ def run(req, dry=False):
         out['result'] = '시험 모드: 통과했지만 실행하지 않음'
     else:
         out['result'] = game.raw_call(req['tool'], req.get('args', {}))
-        if 'error' not in out['result']:
+        r0 = out['result']
+        if not (isinstance(r0, dict) and ('error' in r0 or (isinstance(r0.get('result'), dict) and 'error' in r0['result']))):
             save_exit_rule(req)
             if req.get('experiment'):
                 record_experiment(req, out['result'])

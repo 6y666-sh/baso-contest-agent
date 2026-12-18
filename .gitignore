@@ -6,3 +6,4 @@ intel/
 *state*.json
 .env
 tools_cache.json
+sw_hold.json

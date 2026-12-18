@@ -118,30 +118,79 @@ def polish_ratio(v):
     return v / 100 if v > 1 else v
 
 
-def release(day, ss):
-    """SW 자동 출시(주인 @실행 12-18): 출시 가능해지면 다듬기 상한(polishMax)에 닿거나 10게임일이 지나면 참고가로 출시."""
+SW_HOLD = os.path.join(game.HERE, "sw_hold.json")
+CHIEF_GRACE_DAYS = 3  # 총괄 판단을 기다리는 날(그 뒤엔 안전하게 출시)
+
+
+def quantile(vals, q):
+    v = sorted(vals)
+    if not v:
+        return None
+    k = (len(v) - 1) * q
+    lo = int(k); hi = min(lo + 1, len(v) - 1)
+    return v[lo] + (v[hi] - v[lo]) * (k - lo)
+
+
+def predict_quality(rules, tech, skill, polish_pct):
+    """품질 예측 = 기술x0.5 + 팀(개발자 능력)x0.3 + 다듬기(%)x0.2 (서버 rules.quality 가중치).
+    실측 맞춤: 호수 전략 1호 기술 32·능력 34·다듬기 4% → 예측 27.1, 실제 28."""
+    w = rules.get("quality") or {"tech": 0.5, "team": 0.3, "polish": 0.2}
+    return w["tech"] * tech + w["team"] * skill + w["polish"] * polish_pct
+
+
+def release(day, ss, eco=None):
+    """SW 자동 출시(주인 @실행 12-18, 경쟁작 품질 기준):
+    - 예측 품질 >= 경쟁작 중앙값이면 바로 출시(더 다듬어 얻는 것보다 기다리는 인건비가 큼).
+    - 아니면 다듬기를 계속하고, 다듬기 상한(49%)이나 출시 가능 15일째에: 예측 품질 >= 경쟁작 하위 25%면 출시.
+    - 그래도 하위 25% 미만이면 총괄에게 '출시 판단' 신호(출시 또는 cancel_project), 3일 안에 결정 없으면 안전하게 출시."""
     m = game.raw_call("get_software_market")
-    pmax = (m.get("rules") or {}).get("polishMax", 0.5)
+    rules = m.get("rules") or {}
+    pmax = rules.get("polishMax", 0.5)
     ready = ss.setdefault("_swReadyDay", {})
+    tech = (game.raw_call("get_tech") or {}).get("npcBaseline") or 30
+    skills = {b.get("id"): (b.get("crew") or {}).get("skill") or 30 for b in ((eco or {}).get("buildings") or []) if b.get("type") == "studio"}
+    try:
+        hold = json.load(open(SW_HOLD))
+    except Exception:
+        hold = {}
     done = []
     for p in ((m.get("mine") or {}).get("projects") or []):
-        if p.get("state") != "dev" or not p.get("canRelease"):
-            continue
         key = str(p["id"])
+        if p.get("state") != "dev" or not p.get("canRelease"):
+            hold.pop(key, None)
+            continue
         first = ready.setdefault(key, day)
         raw = p.get("polish") or 0
         polish = polish_ratio(raw)
+        comp = [g.get("quality") for g in (m.get("games") if p.get("kind") == "game" else m.get("apps")) or []
+                if g.get("quality") is not None and g.get("company") != "호수사슴컴퍼니"]
+        p25, p50 = quantile(comp, 0.25), quantile(comp, 0.5)
+        q = predict_quality(rules, tech, skills.get(p.get("studioId"), 30), polish * 100)
+        qmax = predict_quality(rules, tech, skills.get(p.get("studioId"), 30), pmax * 100)
         hist = ss.setdefault("_swPolish", {}).setdefault(key, [])
         if not hist or hist[-1][0] != day:
-            hist.append([day, raw])  # 날마다 다듬기 값 기록(오르는 속도 확인용)
+            hist.append([day, raw])
+        waited = day - first
+        capped = polish >= pmax * 0.98 or waited >= RELEASE_WAIT_DAYS
+        why = None
+        if p50 is None or q >= p50:
+            why = f"예측 품질 {q:.1f} >= 경쟁 중앙값 {p50}"
+        elif capped and q >= (p25 or 0):
+            why = f"다듬기 끝({raw}%, {waited}일) 예측 품질 {q:.1f} >= 경쟁 하위25% {p25:.1f}"
+        elif capped:
+            h = hold.setdefault(key, {"since": day})
+            h.update(name=p["name"], q=round(q, 1), qmax=round(qmax, 1), p25=round(p25 or 0, 1), p50=round(p50 or 0, 1), polish=raw)
+            if day - h["since"] >= CHIEF_GRACE_DAYS:
+                why = f"총괄 판단 {CHIEF_GRACE_DAYS}일 없음 → 안전 출시(예측 {q:.1f} < 하위25% {p25:.1f})"
         game.log({"type": "observation", "role": "daily", "day": day,
-                  "note": f"SW 다듬기 {p['name']}(id {p['id']}): {raw} → 비율 {polish:.3f}/{pmax}, 출시 가능 {day - first}일째"})
-        if polish >= pmax * 0.98 or day - first >= RELEASE_WAIT_DAYS:
+                  "note": f"SW {p['name']}(id {p['id']}): 다듬기 {raw}%, 예측 품질 {q:.1f}(상한 {qmax:.1f}), 경쟁 하위25% {p25} 중앙값 {p50}, 출시 가능 {waited}일째"})
+        if why:
             r = game.call("release_project", {"projectId": p["id"]}, role="daily")  # 가격 비움 = 참고가
             if failed(r):
                 raise RuntimeError(f"{p['name']} 출시 실패: {str(r)[:200]}")
-            done.append(f"SW 출시 {p['name']}(다듬기 {raw}→{polish:.3f}/{pmax}, 대기 {day - first}일)")
-            ready.pop(key, None)
+            done.append(f"SW 출시 {p['name']}: {why}")
+            ready.pop(key, None); hold.pop(key, None)
+    tmp = SW_HOLD + ".tmp"; json.dump(hold, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, SW_HOLD)
     return done
 
 
@@ -158,7 +207,7 @@ def main():
     for name, fn, on in (("sell", lambda: sell(day, eco, ss), os.environ.get("DAILY_SELL", "1") != "0"),
                          ("equip", lambda: equip(day, eco, cash), os.environ.get("DAILY_EQUIP", "1") != "0"),
                          ("subsidy", lambda: subsidy(day), os.environ.get("DAILY_SUBSIDY", "1") != "0"),
-                         ("release", lambda: release(day, ss), os.environ.get("DAILY_RELEASE", "1") != "0")):
+                         ("release", lambda: release(day, ss, eco), os.environ.get("DAILY_RELEASE", "1") != "0")):
         if not on or not health.enabled(name, day):
             continue
         try:
