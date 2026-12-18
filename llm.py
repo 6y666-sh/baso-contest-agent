@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""LLM 호출: Claude Code 헤드리스(claude -p) + 토큰 측정(계획 11-4).
-로그인된 Claude Code 가 있는 컴퓨터에서 돌린다(API 키 불필요). 결과 JSON 의 usage·modelUsage 를 type=token 으로 기록."""
+"""LLM 호출 + 토큰 측정(계획 11-4). 두 방식(주인 @실행 12-18):
+- LLM_BACKEND=api : Anthropic Python SDK(Messages API). 인증은 `ant auth login` 프로필(키 불필요) 또는 ANTHROPIC_API_KEY 환경변수.
+  키는 파일·저장소·채팅에 두지 않는다. 도구는 프로그램 안에서 policy.execute 로 직접(중계 서버 없음). 캐시 1시간.
+- LLM_BACKEND=cli (기본): Claude Code 헤드리스(claude -p).
+api 가 인증·크레딧 오류면 그 뒤로는 cli 로 넘어간다. usage 를 type=token 으로 기록."""
 import json, os, subprocess, sys, tempfile, threading
 import game
 
@@ -23,15 +26,129 @@ def _limited(r, p):
     return any(w in txt.lower() for w in LIMIT_WORDS)
 
 
+BACKEND = {"now": os.environ.get("LLM_BACKEND", "cli")}
+
+
 def run(role, system, prompt, json_schema=None, cycle=None, dry=False):
-    """한도에 걸리면 낮은 모델로 한 번 더."""
+    """한도에 걸리면 낮은 모델로 한 번 더. api 인증 실패면 cli 로."""
     model = MODELS[role]
-    r = _run_once(role, model, system, prompt, json_schema, cycle, dry)
+    once = _run_api if BACKEND["now"] == "api" else _run_once
+    r = once(role, model, system, prompt, json_schema, cycle, dry)
+    if r.get("_auth"):
+        BACKEND["now"] = "cli"
+        game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": f"API 인증·크레딧 오류 → 구독(claude -p)으로 전환: {r.get('error')}"})
+        once = _run_once
+        r = once(role, model, system, prompt, json_schema, cycle, dry)
     while r.get("_limited") and model in FALLBACK:
         game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": f"{model} 한도·과부하 → {FALLBACK[model]} 로 다시"})
         model = FALLBACK[model]
-        r = _run_once(role, model, system, prompt, json_schema, cycle, dry)
+        r = once(role, model, system, prompt, json_schema, cycle, dry)
     return r
+
+
+# ---------------- API 방식 ----------------
+PRICE = {  # 달러 / 100만 토큰: 입력, 출력, 캐시 읽기 (2026-11 기준). 캐시 쓰기 1시간 = 입력 x2
+    "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-haiku-5-5": (0.10, 0.50, 0.01)}
+MAX_TOKENS = {"chief": 16000}
+FALLBACK_OK = {"claude-opus-5-5", "claude-sonnet-5-5"}  # 안전 거절 때 서버 쪽 대체 모델(opt-in)
+_client = {}
+
+
+def _api():
+    if "c" not in _client:
+        import anthropic
+        _client["c"] = anthropic.Anthropic(max_retries=4)  # 인증: ANTHROPIC_API_KEY 또는 ant auth login 프로필
+    return _client["c"]
+
+
+def _parse_last_json(text):
+    import re
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return None
+
+
+def _run_api(role, model, system, prompt, json_schema=None, cycle=None, dry=False):
+    """Messages API 수동 도구 루프. 도구 = policy.tools_for(role), 실행 = policy.execute(role, ...)."""
+    import anthropic, policy
+    policy.DRY = dry
+    tools = [dict(t) for t in policy.tools_for(role)] if role != "repair" else []
+    if tools:
+        tools[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
+    sys_txt = system
+    if json_schema:
+        sys_txt += ("\n\n# 마지막 답 형식\n도구 확인이 끝나면 마지막 답은 아래 JSON 스키마에 맞는 JSON 하나만 쓴다(설명 문장 없이).\n"
+                    + json.dumps(json_schema, ensure_ascii=False))
+    system_blocks = [{"type": "text", "text": sys_txt, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+    messages = [{"role": "user", "content": prompt}]
+    kw = {"model": model, "max_tokens": MAX_TOKENS.get(role, 8000), "system": system_blocks,
+          "output_config": {"effort": EFFORT[role]}}
+    if model in FALLBACK_OK:
+        kw["betas"] = ["server-side-fallback-2026-07-01"]
+        kw["extra_body"] = {"fallbacks": "default"}
+    use = {"in": 0, "out": 0, "cr": 0, "cw": 0}
+    turns, text, stop = 0, "", None
+    try:
+        c = _api()
+        while True:
+            turns += 1
+            last = turns >= MAX_TURNS[role]
+            req = dict(kw, messages=messages)
+            if tools:
+                req["tools"] = tools
+                if last:
+                    req["tool_choice"] = {"type": "none"}
+                    if turns > 1 and isinstance(messages[-1]["content"], list):
+                        messages[-1]["content"].append({"type": "text", "text": "도구는 더 쓰지 말고 지금까지로 최종 답(JSON)만."})
+            resp = c.beta.messages.create(**req) if "betas" in kw else c.messages.create(**{k: v for k, v in req.items() if k not in ("betas", "extra_body")})
+            u = resp.usage
+            use["in"] += u.input_tokens or 0; use["out"] += u.output_tokens or 0
+            use["cr"] += getattr(u, "cache_read_input_tokens", 0) or 0; use["cw"] += getattr(u, "cache_creation_input_tokens", 0) or 0
+            stop = resp.stop_reason
+            text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text") or text
+            calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
+            if stop == "pause_turn":
+                messages.append({"role": "assistant", "content": resp.content}); continue
+            if not calls or last:
+                break
+            messages.append({"role": "assistant", "content": resp.content})
+            results = []
+            for b in calls:
+                try:
+                    out = policy.execute(role, b.name, b.input or {})
+                except Exception as e:
+                    out = {"error": str(e)[:300]}
+                err = isinstance(out, dict) and "error" in out
+                results.append({"type": "tool_result", "tool_use_id": b.id, "is_error": err,
+                                "content": json.dumps(out, ensure_ascii=False)[:8000]})
+            messages.append({"role": "user", "content": results})
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+        return {"result": "", "error": f"인증: {str(e)[:200]}", "_auth": True}
+    except anthropic.BadRequestError as e:
+        auth = "credit" in str(e).lower() or "billing" in str(e).lower()
+        game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": f"API 400: {str(e)[:300]}"})
+        return {"result": "", "error": str(e)[:300], "_auth": auth}
+    except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError, anthropic.APITimeoutError) as e:
+        return {"result": "", "error": str(e)[:300], "_limited": True}
+    p_in, p_out, p_cr = PRICE.get(model, (0, 0, 0))
+    cost = (use["in"] * p_in + use["out"] * p_out + use["cr"] * p_cr + use["cw"] * p_in * 2) / 1e6
+    rec = {"type": "token", "role": role, "model": model, "backend": "api", "in": use["in"], "out": use["out"],
+           "cacheRead": use["cr"], "cacheWrite": use["cw"], "turns": turns, "costUsd": round(cost, 5), "stop": stop}
+    game.log(rec)
+    with _lock:
+        _tot["in"] += use["in"]; _tot["out"] += use["out"]; _tot["cr"] += use["cr"]; _tot["cw"] += use["cw"]
+        _tot["calls"] += 1; _tot["costUsd"] += cost
+    if stop == "refusal":
+        game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": "API 안전 거절(대체 모델까지 거절)"})
+    return {"result": text, "structured_output": _parse_last_json(text) if json_schema else None, "num_turns": turns,
+            "total_cost_usd": cost, "stop_reason": stop}
+
+
+# ---------------- 구독 방식(claude -p) ----------------
 
 
 def _run_once(role, model, system, prompt, json_schema=None, cycle=None, dry=False):

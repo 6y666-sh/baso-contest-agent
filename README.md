@@ -11,7 +11,8 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 | state.py | 단기 기억 state.json(현금·30일 예측·시설 손익·대출·이상 신호) |
 | loop.py | 매 게임일 상태 갱신, 이상 신호나 정기 시각에 agent.py 실행 |
 | agent.py | 총괄 점검 1회: 담당 제안(JSON, --json-schema) → 총괄 결정·실행 |
-| llm.py | `claude -p` 호출(모델·effort·우리 프롬프트로 교체, 내장 도구 끔) + usage·modelUsage 토큰 로그 |
+| llm.py | (api: Messages API 수동 도구 루프·캐시 1시간·안전 거절 대체 모델·429/5xx 재시도 4번 뒤 모델 낮춤·401 은 구독으로) |
+| llm.py (cli) | `claude -p` 호출(모델·effort·우리 프롬프트로 교체, 내장 도구 끔) + usage·modelUsage 토큰 로그 |
 | mcp_proxy.py | 헤드리스 Claude 가 보는 유일한 도구 서버(stdio MCP). 담당별 도구만 노출, 호출은 policy.execute |
 | policy.py | 담당 프롬프트·도구 권한·실행 규칙·제안 JSON 스키마 |
 | day1.py | 첫날 스캔: 빈 매장지 품질×시세 순위(품질<50·인력 막힘·시세<0.9배는 depositsBlocked 로 뺌), 공급 0 진료과, 인력난 직군 |
@@ -29,6 +30,8 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 
 ## 대회 당일 순서
 ```bash
+# LLM 방식: API(권장) — pip install -U anthropic, 그리고 ant auth login(키 불필요) 또는 export ANTHROPIC_API_KEY=... (파일·채팅에 쓰지 않음)
+export LLM_BACKEND=api   # 빼면 구독 방식(claude -p). API 인증·크레딧 오류면 자동으로 구독 방식으로 넘어감
 export BASO_MCP_URL='https://cap.bluestar.games/mcp?token=<대회 회사 토큰>'   # 파일에 쓰지 않음
 claude --version            # Claude Code 로그인 확인(claude 실행 후 /login)
 bash contest_start.sh 17:00 # 10:00 직후. 연습 기록 archive/ 로 옮김 → CONTEST_END 설정 → day1 스캔 → caffeinate 로 잠자기 막고 repair.py 시작
