@@ -78,6 +78,95 @@ def total_cost(req, rules):
     return total, f'땅 {land:,.0f} + 건물 {base:,.0f} + 라인 {lname} {line:,.0f} = {total:,.0f}', None
 
 
+# 회수 관문(주인 @실행 12-18): 기업 가치 = 현금+땅+할인된 건물. 짓는 순간 깎이는 가치만큼은 대회 안에 벌어야 한다.
+# 실측(회사 69 철광석 소형 2011, 775만 달러, 427일 뒤 장부 607만 / 회사 58 순위 반영 0.93배):
+#   라인비도 건물 가치에 잡힘. 짓는 즉시 약 7% 할인 + 연 약 14% 감가.
+INSTANT_LOSS = 0.07
+DEP_PER_YEAR = 0.14
+HAIRCUT = {'formula': 0.7, 'comparable': 0.8, 'actual': 0.85}  # 추정 근거별 보수 계수
+PAYBACK_MARGIN = 0.5  # 기대 이득 >= 깎이는 가치 x 0.5
+PREEMPT_MARGIN = 0.0  # 선점 단계(첫 3게임일)의 품질 70+ 매장지는 기대 이득 > 0 이면 통과(보수 계수 0.7 이 이미 실측에 맞춤). 주인 확인 대기
+PREEMPT_QUALITY = 70
+UPGRADE_OK = ('mine', 'oilwell', 'retail')  # 증설은 도구 설명대로 광산·유정·상점만(발전소 등 즉시 대형은 허점 의심 L-15)
+SMALL_MINE_DAILY_VALUE = 20000  # 소형 광산·유정 하루 산출 가치(자원 무관 약 2만 달러, 215일차 관찰)
+
+
+def est_mine_monthly(rules, size='small', price_ratio=1.0, quality=55):
+    """광산·유정 월 순이익 추정(공식). 하루 산출 가치 x 규모 x 시세 x 품질 웃돈(+20% 판매 상한) - 월 고정비x0.8.
+    회사 69 철광석 q80 소형 실측 30일 31.8만 vs 공식 45만 -> 공식 근거는 0.7 보수 계수로 맞춤."""
+    ms = rules['production']['mineSizes']
+    out = ms[size]['output'] / ms['small']['output']
+    qm = max(0.85, min(1.2, 1 + (quality - 55) / 100))
+    rev = SMALL_MINE_DAILY_VALUE * out * (price_ratio or 1) * qm * 30
+    return rev - ms[size]['monthly'] * 0.8
+
+
+def days_left():
+    try:
+        d = json.load(open(os.path.join(game.HERE, 'state.json'))).get('daysLeft')
+        if d is not None:
+            return d
+    except Exception:
+        pass
+    return call('get_status').get('season', {}).get('fullDaysLeft') or 0
+
+
+def payback(req, total, rep):
+    """(통과, 설명, 점수). 점수 = 기대 이득 / 총액 (후보 줄 세우기용)."""
+    tool, a = req.get('tool'), req.get('args', {})
+    mp = req.get('monthlyProfit')
+    if mp is None and req.get('annualProfit'):
+        mp = req['annualProfit'] / 12
+    if mp is None:
+        return False, 'monthlyProfit(추정 월 순이익)과 profitBasis 없음 — 회수 계산 없이 투자 금지', 0
+    if mp <= 0:
+        return False, f'추정 월 순이익 {mp:,.0f} <= 0 — 손실 사업 금지', 0
+    basis = req.get('profitBasis', 'formula')
+    eff = mp * HAIRCUT.get(basis, 0.7)
+    left = days_left()
+    size = a.get('size', 'small')
+    ramp = RAMP.get(size, 30)
+    if tool in ('upgrade_mine', 'upgrade_building'):
+        # 증설: 실적이 나온 시설만(가동 초기 지난 뒤), 늘어날 순이익 기준
+        bid = a.get('buildingId')
+        fac = next((f for f in rep['operations']['facilities'] if f.get('buildingId') == bid), None)
+        if not fac:
+            return False, f'증설 대상 {bid} 실적 없음', 0
+        if fac.get('type') not in UPGRADE_OK:
+            return False, f"{fac.get('type')} 증설 금지(광산·유정·상점만, 즉시 대형 증설은 허점 의심)", 0
+        if (fac.get('periodProfit') or 0) <= 0:
+            return False, f"기존 30일 순이익 {fac.get('periodProfit')} <= 0 — 증설 금지", 0
+        try:
+            er = json.load(open(os.path.join(game.HERE, 'exitrules.json'))).get(f"{fac['x']},{fac['y']}")
+        except Exception:
+            er = None
+        today = call('get_status')['gameDate']['dayIndex']
+        if er and today is not None and today < er.get('checkAfterDay', 0):
+            return False, f"가동 초기(실적 확정 {er['checkAfterDay']}일차 전) — 증설 대기", 0
+        ramp = 15  # 돌던 시설 증설: 늘어난 인원 채우는 기간
+    loss = total * INSTANT_LOSS + total * DEP_PER_YEAR * max(left, 0) / 365
+    earn_months = max(0, left - ramp) / 30
+    gain = eff * earn_months - loss
+    margin = PAYBACK_MARGIN
+    try:
+        phase = json.load(open(os.path.join(game.HERE, 'state.json'))).get('phase')
+    except Exception:
+        phase = None
+    q = req.get('quality')
+    if phase == '선점' and tool == 'build' and a.get('type') in ('mine', 'oilwell') and q is None:
+        deps = call('get_map_overview').get('deposits') or []
+        near = [d for d in deps if max(abs(d[2] - a.get('x', -99)), abs(d[3] - a.get('y', -99))) <= 3]
+        q = max((d[5] for d in near), default=0)
+    if phase == '선점' and tool == 'build' and a.get('type') in ('mine', 'oilwell') and (q or 0) >= PREEMPT_QUALITY:
+        margin = PREEMPT_MARGIN
+    ok = gain > margin * loss
+    pay_days = (loss / eff * 30 + ramp) if eff > 0 else 9999
+    note = (f'월 순이익 추정 {mp:,.0f}({basis}, x{HAIRCUT.get(basis, 0.7)}={eff:,.0f}) x 버는 기간 {earn_months:.1f}달'
+            f'(남은 {left}일 - 준비 {ramp}일) - 깎이는 가치 {loss:,.0f}(즉시 {INSTANT_LOSS:.0%}+감가) = 기대 이득 {gain:,.0f} '
+            f'(기준 {margin * loss:,.0f}' + (', 선점 기준' if margin != PAYBACK_MARGIN else '') + f'), 가치 회수 약 {pay_days:.0f}일')
+    return ok, note, round(gain / total, 4) if total else 0
+
+
 def run(req, dry=False):
     req = dict(req)
     res = {}
@@ -147,7 +236,7 @@ def run(req, dry=False):
     res['loan'] = (ok2, note2)
 
     # 7. 수익률 대 담보 금리 (주인 @실행 12-18): 연 수익률이 담보 금리보다 확실히(2배 이상) 높아야 현금 대신 짓는 근거가 됨
-    ap7 = req.get('annualProfit') or 0
+    ap7 = req.get('annualProfit') or (req.get('monthlyProfit') or 0) * 12
     try:
         sec = call('get_credit')['rates']['secured']
     except Exception:
@@ -158,6 +247,19 @@ def run(req, dry=False):
         roi7 = ap7 / req['cost']
         hurdle = 2 * sec
         res['yield'] = (roi7 >= hurdle, f'기대 연수익률 {roi7:.1%} vs 담보 금리 {sec:.2%}x2 = {hurdle:.2%}' + (' (현금 보유보다 짓기 유리)' if roi7 >= hurdle else ' (현금 보유가 나음)'))
+
+    # 10. 회수 관문(신규·증설 공통, 주인 @실행 12-18). 임차는 건물 가치가 없으니 총액 전부를 깎이는 가치로 봄
+    if req.get('tool') in ('build', 'upgrade_mine', 'upgrade_building', 'lease_clinic'):
+        tot = req.get('cost') or total
+        if req.get('tool') == 'lease_clinic':
+            mp = req.get('monthlyProfit') or ((req.get('annualProfit') or 0) / 12)
+            okp = mp > 0
+            res['payback'] = (okp, f'임차: 추정 월 순이익 {mp:,.0f}' + ('' if okp else ' <= 0 — 손실 사업 금지'))
+            score = mp * 12 / tot if tot else 1
+        else:
+            okp, notep, score = payback(req, tot, rep)
+            res['payback'] = (okp, notep)
+        req['_score'] = score
 
     # 3. 시세 흐름 (60일)
     item = req.get('item')
@@ -195,20 +297,58 @@ def run(req, dry=False):
     bad = [t for t in hits if any(b in t for b in BAD_NEWS)]
     res['news'] = (not bad, f'관련 {len(hits)}건, 반대 사건 {bad or "없음"}, 확인 로그 {req.get("newsIds", [])}')
 
+    # 8. 퇴출 조건(주인 12-18 @실행): 큰 결정은 퇴출 조건부터 적는다. 없으면 차단. 손절 신호(state.py)가 이 기준으로 감시
+    ex = req.get('exitRule') or {}
+    ok8 = isinstance(ex, dict) and isinstance(ex.get('minMonthlyProfit'), (int, float))
+    res['exit'] = (ok8, f"퇴출 조건: 30일 순이익 < {ex.get('minMonthlyProfit')}" + (f", 시세 < {ex.get('minPriceRatio')}배+하락" if ex.get('minPriceRatio') else '') if ok8 else 'exitRule.minMonthlyProfit 없음 — 퇴출 조건 없이 투자 금지')
+
+    # 9. 매장지 품질(I-0 #9, 주인 12-18 @실행): 광산·유정은 그 자리 매장지 품질 50 미만이면 차단
+    a = req.get('args', {})
+    if req.get('tool') == 'build' and a.get('type') in ('mine', 'oilwell'):
+        deps = call('get_map_overview').get('deposits') or []
+        want_oil = a.get('type') == 'oilwell'
+        near = [d for d in deps if (d[0] == 'oil') == want_oil and max(abs(d[2] - a.get('x', -99)), abs(d[3] - a.get('y', -99))) <= 3]
+        if not near:
+            res['quality'] = (False, f"({a.get('x')},{a.get('y')}) 근처 매장지를 못 찾아 품질 확인 불가 — 차단")
+        else:
+            d = min(near, key=lambda d: max(abs(d[2] - a['x']), abs(d[3] - a['y'])))
+            res['quality'] = (d[5] >= 50, f"매장지 {d[0]} ({d[2]},{d[3]}) 품질 {d[5]}, 매장량 {d[6]} (기준 50 이상)")
+
     passed = all(v[0] for v in res.values())
     lines = [f'[{"통과" if ok else "불통과"}] {k}: {note}' for k, (ok, note) in res.items()]
     gate = {k: {'pass': v[0], 'note': v[1]} for k, v in res.items()}
     game.log({'type': 'authority', 'role': 'chief', 'rule': 'I-0 관문(gate.py, v3.8 + 7 수익률>담보금리x2)',
               'subject': f"{req.get('tool')} {json.dumps(req.get('args', {}), ensure_ascii=False)}",
               'gate': gate, 'result': '통과' if passed else '차단', 'dry': dry})
-    out = {'passed': passed, 'gate': gate, 'lines': lines}
+    out = {'passed': passed, 'gate': gate, 'lines': lines, 'score': req.get('_score')}
     if not passed:
         out['result'] = '차단: 불통과 항목이 있어 실행하지 않음'
     elif dry:
         out['result'] = '시험 모드: 통과했지만 실행하지 않음'
     else:
         out['result'] = game.raw_call(req['tool'], req.get('args', {}))
+        if 'error' not in out['result']:
+            save_exit_rule(req)
     return out
+
+
+RAMP = {'small': 30, 'medium': 60, 'large': 90}
+
+
+def save_exit_rule(req):
+    """통과·실행된 투자의 퇴출 조건을 exitrules.json 에 남김(키 'x,y'). 가동 초기 동안은 감시하지 않음."""
+    a = req.get('args', {})
+    if a.get('x') is None:
+        return
+    p = os.path.join(game.HERE, 'exitrules.json')
+    try:
+        rules = json.load(open(p))
+    except Exception:
+        rules = {}
+    day = game.raw_call('get_status')['gameDate']['dayIndex']
+    rules[f"{a['x']},{a['y']}"] = dict(req.get('exitRule') or {}, item=req.get('item'), tool=req.get('tool'),
+                                        setDay=day, checkAfterDay=day + RAMP.get(a.get('size', 'small'), 30))
+    tmp = p + '.tmp'; json.dump(rules, open(tmp, 'w'), ensure_ascii=False, indent=1); os.replace(tmp, p)
 
 
 if __name__ == '__main__':

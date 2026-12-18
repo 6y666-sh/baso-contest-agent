@@ -8,7 +8,7 @@ DRY = os.environ.get("AGENT_DRY") == "1"
 
 ROLE_PROMPT = {
     "invest": "너는 투자 담당이다. 상태 요약을 보고 지금 시간표 단계에 맞는 투자 후보(매장지·시설·증설·매각)를 찾는다. "
-              "그날 시세(get_market, 60일 추세), 경쟁 수, 판로, 인력, 총투자비, 회수 계산을 근거로 붙인다. 관문을 못 넘을 후보는 내지 않는다. 150일차 이후엔 매각·정리 후보만.",
+              "그날 시세(get_market, 60일 추세), 경쟁 수, 판로, 인력, 총투자비, 회수 계산을 근거로 붙인다. 관문을 못 넘을 후보는 내지 않는다. 후보마다 monthlyProfit·profitBasis 를 붙이고, 큰 후보가 없으면 작은 후보(월 순이익순)를 낸다. 손실 추정 후보는 내지 않는다.",
     "finance": "너는 재무 담당이다. 30일 현금 예측, 대출(금리 높은 순 상환 후보, 새 대출 여력), 월 정산 대비를 본다. 숫자로만 말한다.",
     "ops": "너는 운영·인사 담당이다. 판매·장비 매수·인사·행동력 소진은 자동 단계가 매일 한다. 너는 그 결과(체결률, 시설별 손익 순위, 멈춘 자동 작업)를 보고 바꿀 것(판매 배수 범위, 생산 조정, 적자 시설 처리)을 제안한다. "
            "현금 5% 안의 운영 행동(현물 주문, 매물, 채용, 장비 설치)은 직접 실행해도 된다. 실행한 것은 done 에 적는다.",
@@ -39,11 +39,14 @@ GATE_TOOL = {"name": "invest_with_gate",
                  "itemName": {"type": "string"}, "fixedPrice": {"type": "boolean"},
                  "cost": {"type": "number", "description": "총투자액(달러)"}, "loan": {"type": "number"},
                  "rate": {"type": "number"}, "annualProfit": {"type": "number"},
+                 "monthlyProfit": {"type": "number", "description": "추정 월 순이익(달러, 필수). 회수 관문이 남은 일수로 기대 이득을 계산"},
+                 "profitBasis": {"type": "string", "enum": ["formula", "comparable", "actual"], "description": "추정 근거: 공식/비슷한 경쟁 시설 실측/우리 시설 실측"},
+                 "quality": {"type": "number"},
                  "competitors": {"type": "integer"}, "buyers": {"type": "string"},
                  "exitRule": {"type": "object", "description": "퇴출 조건(필수): minMonthlyProfit(30일 순이익 하한, 달러), minPriceRatio(선택, 산출품 시세 기준가 대비 하한)",
                               "properties": {"minMonthlyProfit": {"type": "number"}, "minPriceRatio": {"type": "number"}},
                               "required": ["minMonthlyProfit"]}},
-                 "required": ["tool", "args", "job", "cost", "competitors", "buyers", "exitRule"]}}
+                 "required": ["tool", "args", "job", "cost", "competitors", "buyers", "exitRule", "monthlyProfit", "profitBasis"]}}
 
 
 def execute(role, name, args):

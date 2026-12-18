@@ -66,7 +66,11 @@ def main():
              for k, v in lab.items() if v["unemployment"] < 4 or v["unfilled"] > 0}
 
     s = state.load() or state.build()
-    s["day1"] = {"deposits": ready[:10], "depositsBlocked": blocked, "medicalGaps": gaps[:8], "tightLabor": tight,
+    owned_by = {}
+    for c in cands:
+        if c["owner"]:
+            owned_by[c["resource"]] = owned_by.get(c["resource"], 0) + 1
+    s["day1"] = {"deposits": ready[:10], "depositsBlocked": blocked, "ownedByResource": owned_by, "medicalGaps": gaps[:8], "tightLabor": tight,
                  "cancerFee": med.get("cancer", {}).get("fee"), "erGapBlocks": len(med.get("hospital", {}).get("erGapBlocks", []))}
     state.save(s)
     game.set_cycle(f"d{s['day']}-day1")

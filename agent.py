@@ -51,9 +51,10 @@ def main():
 
     if s.get("phase") == "선점" and s.get("day1"):
         roles = []  # 선점은 속도가 전부: 담당 없이 총괄이 바로
-        user = ("상태 요약:\n" + brief + "\n\n지금은 선점 단계다. 속도가 가장 중요하다. state.day1(빈 매장지 품질·시세 순위, 의료 공백, 인력)을 "
-                "위에서부터 보고, 관문을 넘을 수 있는 자리를 invest_with_gate 로 바로 잡아라(땅 buy_land → build → configure_building). "
-                "한 자리가 막히면 사유만 읽고 다음 자리로. 설명은 최소로. 끝에 '결정 요약:' 한 단락과 '배운 것:' 한 줄.")
+        user = ("상태 요약:\n" + brief + "\n\n지금은 선점 단계다. 속도가 가장 중요하다. 선점 대본이 이미 매장지를 처리했다(state.preempt: 지은 곳·시험 결과·hospitalOk·남은 예산). "
+                "남은 일: 1) hospitalOk 면 암병원 중형(cancer_center) 조건(경쟁 병원 1곳 이하, 짓고도 30일 현금 예측 유지) 확인 뒤 invest_with_gate. "
+                "2) state.day1 에서 대본이 안 잡은 자리 중 관문 넘을 것. 3) 큰 후보가 없으면 작은 후보(의원 임차 등)를 월 순이익순으로, 그것도 없으면 고금리 상환·현금 보유. "
+                "한 자리가 막히면 사유만 읽고 다음으로. 설명은 최소로. 끝에 '결정 요약:' 한 단락과 '배운 것:' 한 줄.")
     else:
         roles = roles_needed(s)
         with ThreadPoolExecutor(max_workers=4) as ex:
