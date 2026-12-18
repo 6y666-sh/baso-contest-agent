@@ -5,3 +5,4 @@ intel/
 *.jsonl
 *state*.json
 .env
+tools_cache.json

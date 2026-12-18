@@ -194,10 +194,45 @@ def invest_with_gate(req, dry=False):
     return out
 
 
+TOOLS_CACHE = os.path.join(HERE, "tools_cache.json")
+TOOLS_TTL = 6 * 3600  # 서버 도구 정의는 대회 중 안 바뀜 → 6시간마다만 새로 받음(주인 @실행 12-18)
+
+
+def _server_tools():
+    """서버 tools/list 를 파일에 한 번 저장해 두고 쓴다. 서버가 느리거나 502 여도 점검이 안 멈추게.
+    캐시가 없거나 오래됐으면 받아 오고(일시 오류 2번 재시도), 받기 실패 땐 오래된 캐시라도 쓴다."""
+    old = None
+    try:
+        with open(TOOLS_CACHE) as f:
+            old = json.load(f)
+        if time.time() - old.get("savedAt", 0) < TOOLS_TTL and old.get("tools"):
+            return old["tools"]
+    except Exception:
+        old = None
+    err = None
+    for i in range(1 + len(RETRY_WAIT)):
+        try:
+            tools = _rpc("tools/list", {})["result"]["tools"]
+            tmp = f"{TOOLS_CACHE}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump({"savedAt": time.time(), "tools": tools}, f, ensure_ascii=False)
+            os.replace(tmp, TOOLS_CACHE)
+            return tools
+        except Exception as e:
+            err = e
+            if not _transient(e) or i >= len(RETRY_WAIT):
+                break
+            time.sleep(RETRY_WAIT[i])
+    if old and old.get("tools"):
+        log({"type": "evaluation", "subtype": "lesson", "role": "system",
+             "note": f"tools/list 실패, 저장된 도구 목록 사용: {str(err)[:200]}"})
+        return old["tools"]
+    raise err
+
+
 def tool_schemas(names):
     """서버 도구 정의 중 names 만 Anthropic tool 형식으로. 정렬해서 캐시가 깨지지 않게."""
-    d = _rpc("tools/list", {})
-    by = {t["name"]: t for t in d["result"]["tools"]}
+    by = {t["name"]: t for t in _server_tools()}
     out = []
     for n in sorted(set(names)):
         if n in by:
