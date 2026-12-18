@@ -4,12 +4,13 @@
   전날 주문이 거의 다 팔렸으면 배수 +0.02, 많이 남았으면 -0.03. 체결률은 health 에 기록(3일 연속 30% 미만이면 총괄 신호).
 - 장비: 재고 장비는 바로 설치, 부족분은 현물 매수(호가 = 오늘 spotBuy, 하루 총액은 현금 5% 안쪽까지).
 - 보조금: list_subsidy_programs 의 eligible 이 생기면 바로 apply_subsidy(돈 안 나감).
-- SW 출시: 출시 가능해지면 다듬기 상한에 닿거나 10게임일 지나면 참고가로 release_project.
+- SW 출시: 품질 관문(swq) 통과하면 참고가로 release_project, 못 미치면 총괄 판단.
+- 일 없는 인건비(idle): 출시 끝난 스튜디오·일 없는 시설의 목표 인원을 최소로.
 - 작업마다 실패는 health 에 기록, 3번 연속 실패면 그 작업 3게임일 멈춤.
 환경변수: DAILY_SELL=0 / DAILY_EQUIP=0 으로 끌 수 있음(다른 프로그램이 같은 일을 할 때만)."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import game, health, ads
+import game, health, ads, swq, idle
 
 PATH = os.path.join(game.HERE, "sellstate.json")
 MINUP, MAXUP = 1.00, 1.20
@@ -110,50 +111,20 @@ def subsidy(day):
     return done
 
 
-RELEASE_WAIT_DAYS = 15  # 출시 가능해진 뒤 최대 대기(주인 @실행 12-18: 10→15)
-
-
-def polish_ratio(v):
-    """서버 다듬기 값은 퍼센트(예: 4)로, polishMax 는 비율(0.5)로 온다 → 1보다 크면 100으로 나눠 비율로 맞춘다(주인 @실행 12-18)."""
-    v = v or 0
-    return v / 100 if v > 1 else v
-
-
-SW_HOLD = os.path.join(game.HERE, "sw_hold.json")
-CHIEF_GRACE_DAYS = 3  # 총괄 판단을 기다리는 날(그 뒤엔 안전하게 출시)
-
-
-def quantile(vals, q):
-    v = sorted(vals)
-    if not v:
-        return None
-    k = (len(v) - 1) * q
-    lo = int(k); hi = min(lo + 1, len(v) - 1)
-    return v[lo] + (v[hi] - v[lo]) * (k - lo)
-
-
-def predict_quality(rules, tech, skill, polish_pct):
-    """품질 예측 = 기술x0.5 + 팀(개발자 능력)x0.3 + 다듬기(%)x0.2 (서버 rules.quality 가중치).
-    실측 맞춤: 호수 전략 1호 기술 32·능력 34·다듬기 4% → 예측 27.1, 실제 28."""
-    w = rules.get("quality") or {"tech": 0.5, "team": 0.3, "polish": 0.2}
-    return w["tech"] * tech + w["team"] * skill + w["polish"] * polish_pct
+CHIEF_GRACE_DAYS = 3  # 총괄 판단을 기다리는 날(다듬기 끝난 뒤, 그 뒤엔 안전하게 출시)
 
 
 def release(day, ss, eco=None):
-    """SW 자동 출시(주인 @실행 12-18, 경쟁작 품질 기준):
-    - 예측 품질 >= 경쟁작 중앙값이면 바로 출시(더 다듬어 얻는 것보다 기다리는 인건비가 큼).
-    - 아니면 다듬기를 계속하고, 다듬기 상한(49%)이나 출시 가능 15일째에: 예측 품질 >= 경쟁작 하위 25%면 출시.
-    - 그래도 하위 25% 미만이면 총괄에게 '출시 판단' 신호(출시 또는 cancel_project), 3일 안에 결정 없으면 안전하게 출시."""
+    """SW 자동 출시(주인 @실행 12-18, 경쟁작 품질 기준 — 판정은 swq.assess, 총괄 출시도 같은 관문):
+    - 예측 품질 >= 경쟁작 중앙값이면 바로 출시.
+    - 아니면 다듬기를 계속하고, 다듬기 끝(상한 49% 또는 15일)에 예측 >= 하위 25%면 출시.
+    - 끝까지 다듬어도 하위 25%에 못 닿거나 다듬기 끝에도 못 미치면 총괄 판단(sw_hold.json, 세 안 숫자).
+      다듬기가 끝나고 3일 안에 결정이 없으면 안전하게 출시."""
     m = game.raw_call("get_software_market")
-    rules = m.get("rules") or {}
-    pmax = rules.get("polishMax", 0.5)
     ready = ss.setdefault("_swReadyDay", {})
     tech = (game.raw_call("get_tech") or {}).get("npcBaseline") or 30
-    skills = {b.get("id"): (b.get("crew") or {}).get("skill") or 30 for b in ((eco or {}).get("buildings") or []) if b.get("type") == "studio"}
-    try:
-        hold = json.load(open(SW_HOLD))
-    except Exception:
-        hold = {}
+    studios = {b.get("id"): b for b in ((eco or {}).get("buildings") or []) if b.get("type") == "studio"}
+    hold = swq.load_hold()
     done = []
     for p in ((m.get("mine") or {}).get("projects") or []):
         key = str(p["id"])
@@ -161,37 +132,30 @@ def release(day, ss, eco=None):
             hold.pop(key, None)
             continue
         first = ready.setdefault(key, day)
-        raw = p.get("polish") or 0
-        polish = polish_ratio(raw)
-        comp = [g.get("quality") for g in (m.get("games") if p.get("kind") == "game" else m.get("apps")) or []
-                if g.get("quality") is not None and g.get("company") != "호수사슴컴퍼니"]
-        p25, p50 = quantile(comp, 0.25), quantile(comp, 0.5)
-        q = predict_quality(rules, tech, skills.get(p.get("studioId"), 30), polish * 100)
-        qmax = predict_quality(rules, tech, skills.get(p.get("studioId"), 30), pmax * 100)
         hist = ss.setdefault("_swPolish", {}).setdefault(key, [])
         if not hist or hist[-1][0] != day:
-            hist.append([day, raw])
-        waited = day - first
-        capped = polish >= pmax * 0.98 or waited >= RELEASE_WAIT_DAYS
-        why = None
-        if p50 is None or q >= p50:
-            why = f"예측 품질 {q:.1f} >= 경쟁 중앙값 {p50}"
-        elif capped and q >= (p25 or 0):
-            why = f"다듬기 끝({raw}%, {waited}일) 예측 품질 {q:.1f} >= 경쟁 하위25% {p25:.1f}"
-        elif capped:
-            h = hold.setdefault(key, {"since": day})
-            h.update(name=p["name"], q=round(q, 1), qmax=round(qmax, 1), p25=round(p25 or 0, 1), p50=round(p50 or 0, 1), polish=raw)
-            if day - h["since"] >= CHIEF_GRACE_DAYS:
-                why = f"총괄 판단 {CHIEF_GRACE_DAYS}일 없음 → 안전 출시(예측 {q:.1f} < 하위25% {p25:.1f})"
+            hist.append([day, p.get("polish") or 0])
+        studio = studios.get(p.get("studioId"))
+        a = swq.assess(p, m, tech, studio, day - first)
+        why = a["why"] if a["ok"] else None
+        if a.get("chief"):
+            h = hold.get(key) or {"since": day}
+            o = swq.options(p, m, a, studio)
+            h.update(name=p["name"], **a, **{"opt_" + k: o[k] for k in ("release", "cancel", "skill")})
+            if a["capped"]:
+                h.setdefault("cappedSince", day)
+                if day - h["cappedSince"] >= CHIEF_GRACE_DAYS:
+                    why = f"총괄 판단 {CHIEF_GRACE_DAYS}일 없음 → 안전 출시({a['why']})"
+            hold[key] = h
         game.log({"type": "observation", "role": "daily", "day": day,
-                  "note": f"SW {p['name']}(id {p['id']}): 다듬기 {raw}%, 예측 품질 {q:.1f}(상한 {qmax:.1f}), 경쟁 하위25% {p25} 중앙값 {p50}, 출시 가능 {waited}일째"})
+                  "note": f"SW {p['name']}(id {p['id']}): 다듬기 {a['polish']}%, 예측 품질 {a['q']}(상한 {a['qmax']}), 경쟁 하위25% {a['p25']} 중앙값 {a['p50']}, 출시 가능 {a['waited']}일째 — {a['why']}"})
         if why:
             r = game.call("release_project", {"projectId": p["id"]}, role="daily")  # 가격 비움 = 참고가
             if failed(r):
                 raise RuntimeError(f"{p['name']} 출시 실패: {str(r)[:200]}")
             done.append(f"SW 출시 {p['name']}: {why}")
             ready.pop(key, None); hold.pop(key, None)
-    tmp = SW_HOLD + ".tmp"; json.dump(hold, open(tmp, "w"), ensure_ascii=False); os.replace(tmp, SW_HOLD)
+    swq.save_hold(hold)
     return done
 
 
@@ -209,7 +173,8 @@ def main():
                          ("equip", lambda: equip(day, eco, cash), os.environ.get("DAILY_EQUIP", "1") != "0"),
                          ("subsidy", lambda: subsidy(day), os.environ.get("DAILY_SUBSIDY", "1") != "0"),
                          ("release", lambda: release(day, ss, eco), os.environ.get("DAILY_RELEASE", "1") != "0"),
-                         ("ads", lambda: ads.review(day), os.environ.get("DAILY_ADS", "1") != "0")):
+                         ("ads", lambda: ads.review(day), os.environ.get("DAILY_ADS", "1") != "0"),
+                         ("idle", lambda: idle.run(day, eco, ss), os.environ.get("DAILY_IDLE", "1") != "0")):
         if not on or not health.enabled(name, day):
             continue
         try:

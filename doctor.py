@@ -183,6 +183,17 @@ def detect(day, logs):
                 issues.append({"key": "cash_drop", "kind": "cash_drop",
                                "note": f"현금 {a['cash']:,.0f} → {b['cash']:,.0f}, 돈 쓴 결정 기록 없음(정산·세금이면 정상일 수 있음)",
                                "fixes": [("총괄에 알림(정산·세금인지 확인)", lambda: alert("현금 20% 넘게 감소, 결정 기록 없음 — 월 정산·세금인지 확인"))]})
+    # 8 일 없는 인건비(주인 @실행 12-18): daily 의 idle 단계가 줄였어야 할 인원이 남아 있음 → 1차 직접 정리, 2차 총괄 알림
+    try:
+        import idle
+        left = idle.scan(day, game.raw_call("get_economy"), idle.saved_state(), count=False)
+    except Exception as e:
+        left = []
+    if left:
+        note = "; ".join(f"{x['type']} {x['id']} 목표 {x['target']}→{x['want']}({x['why'][:40]}, 월 {x['monthlySave']:,})" for x in left)
+        issues.append({"key": "idle_payroll", "kind": "idle_payroll", "note": f"일 없이 인건비만 나감: {note}",
+                       "fixes": [("목표 인원 최소로 바로 조정", lambda left=left: "; ".join(idle.apply(day, left, role="doctor")) if not DRY else "dry"),
+                                 ("총괄에 알림", lambda note=note: alert(f"일 없는 인건비 정리 실패 — {note}"))]})
     # 7 LLM 비용 초과
     cost = sum(r.get("costUsd") or 0 for r in logs if r.get("type") == "token" and r["_ts"] >= now() - 3600)
     if cost > COST_CAP_HOUR:

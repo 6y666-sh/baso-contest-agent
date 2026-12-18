@@ -230,6 +230,12 @@ def hard_rules(tool, a):
             return f"{a.get('item')} 시장가를 못 읽어 매도 호가를 확인할 수 없음 → 하지 않음"
         if a["limitPrice"] > p * 1.2 + 1e-9:
             return f"매도 호가 {a['limitPrice']} 가 시장가 {p} 의 1.2배 초과(허점 금지 규칙) → 거절"
+    if tool == "release_project" and a.get("projectId") is not None:
+        # 총괄 출시도 자동 출시와 같은 품질 관문(주인 @실행 12-18): 817일차 총괄이 품질 27(경쟁 하위25% 47)로 바로 출시한 일 막기
+        import swq
+        why = swq.gate(a["projectId"])
+        if why:
+            return why
     if tool == "set_freight_rate" and a.get("rate") is not None and not (0.5 <= float(a["rate"]) <= 1.0):
         return f"운임 배율 {a['rate']} — 기본 운임보다 싸야 배정되고 0.5배 밑은 손해 위험: 0.5~1.0 안에서만"
     if tool == "buy_truck":

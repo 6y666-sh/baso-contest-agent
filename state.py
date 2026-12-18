@@ -25,8 +25,7 @@ def monthly_fixed(report):
 
 def _polish_ratio(v):
     """서버 다듬기는 퍼센트, polishMax 는 비율 → 맞춰 비교(주인 @실행 12-18)."""
-    v = v or 0
-    return v / 100 if v > 1 else v
+    return (v or 0) / 100.0  # 늘 퍼센트(1 = 1%) — 예전엔 1 이하를 비율로 읽어 1%를 100%로 봄
 
 
 def build(prev=None):
@@ -130,6 +129,11 @@ def build(prev=None):
         s["ads"] = ads.active_brief(s.get("day") or 0)
     except Exception:
         pass
+    try:  # 일 없는 인건비(주인 @실행 12-18): 자동 단계가 줄이지만 남은 게 있으면 총괄도 본다
+        import idle
+        s["idle"] = idle.scan(s.get("day") or 0, game.raw_call("get_economy"), idle.saved_state(), count=False)
+    except Exception:
+        pass
     try:  # 본사 직원 부서 현황·겹침 시험·총괄 계획(주인 @실행 12-18)
         import staffing
         s["staff"] = staffing.brief(game.raw_call("get_staff"))
@@ -166,8 +170,9 @@ def software_signals(s, prev):
     except Exception:
         hold = {}
     for k, h in hold.items():
-        out.append(f"SW 출시 판단 필요: {h.get('name')}(id {k}) 다듬기 끝, 예측 품질 {h.get('q')} < 경쟁 하위25% {h.get('p25')}(중앙값 {h.get('p50')}). "
-                   f"release_project 또는 cancel_project 결정(3일 안에 없으면 자동 출시)")
+        out.append(f"SW 출시 판단 필요: {h.get('name')}(id {k}) {h.get('why')} (예측 {h.get('q')}, 상한 {h.get('qmax')}, 하위25% {h.get('p25')}, 중앙값 {h.get('p50')}). "
+                   f"세 안 — ① {h.get('opt_release')} ② {h.get('opt_cancel')} ③ {h.get('opt_skill')}. "
+                   f"release_project / cancel_project / configure_building trainingPerHead 중 결정(다듬기 끝난 뒤 3일 안에 없으면 자동 출시)")
     return out
 
 
