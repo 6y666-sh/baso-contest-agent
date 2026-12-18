@@ -109,7 +109,13 @@ def subsidy(day):
     return done
 
 
-RELEASE_WAIT_DAYS = 10  # 출시 가능해진 뒤 최대 대기(주인 @실행 12-18)
+RELEASE_WAIT_DAYS = 15  # 출시 가능해진 뒤 최대 대기(주인 @실행 12-18: 10→15)
+
+
+def polish_ratio(v):
+    """서버 다듬기 값은 퍼센트(예: 4)로, polishMax 는 비율(0.5)로 온다 → 1보다 크면 100으로 나눠 비율로 맞춘다(주인 @실행 12-18)."""
+    v = v or 0
+    return v / 100 if v > 1 else v
 
 
 def release(day, ss):
@@ -123,12 +129,18 @@ def release(day, ss):
             continue
         key = str(p["id"])
         first = ready.setdefault(key, day)
-        polish = p.get("polish") or 0
+        raw = p.get("polish") or 0
+        polish = polish_ratio(raw)
+        hist = ss.setdefault("_swPolish", {}).setdefault(key, [])
+        if not hist or hist[-1][0] != day:
+            hist.append([day, raw])  # 날마다 다듬기 값 기록(오르는 속도 확인용)
+        game.log({"type": "observation", "role": "daily", "day": day,
+                  "note": f"SW 다듬기 {p['name']}(id {p['id']}): {raw} → 비율 {polish:.3f}/{pmax}, 출시 가능 {day - first}일째"})
         if polish >= pmax * 0.98 or day - first >= RELEASE_WAIT_DAYS:
             r = game.call("release_project", {"projectId": p["id"]}, role="daily")  # 가격 비움 = 참고가
             if failed(r):
                 raise RuntimeError(f"{p['name']} 출시 실패: {str(r)[:200]}")
-            done.append(f"SW 출시 {p['name']}(다듬기 {polish}/{pmax}, 대기 {day - first}일)")
+            done.append(f"SW 출시 {p['name']}(다듬기 {raw}→{polish:.3f}/{pmax}, 대기 {day - first}일)")
             ready.pop(key, None)
     return done
 

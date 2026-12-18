@@ -23,6 +23,12 @@ def monthly_fixed(report):
     return -sum(i.get("amount", 0) for i in items if i.get("kind") != "tax")
 
 
+def _polish_ratio(v):
+    """서버 다듬기는 퍼센트, polishMax 는 비율 → 맞춰 비교(주인 @실행 12-18)."""
+    v = v or 0
+    return v / 100 if v > 1 else v
+
+
 def build(prev=None):
     st = game.raw_call("get_status")
     rep = game.raw_call("get_company_report")
@@ -135,9 +141,9 @@ def software_signals(s, prev):
             continue
         key = str(p["id"])
         if sent.get(key) is None:
-            out.append(f"SW 출시 가능: {p['name']}(id {p['id']}) 공수 다 참, 다듬기 {p.get('polish')}/{pmax}. 지금 출시할지 더 다듬을지 결정")
+            out.append(f"SW 출시 가능: {p['name']}(id {p['id']}) 공수 다 참, 다듬기 {_polish_ratio(p.get('polish')):.2f}/{pmax}(서버 값 {p.get('polish')}%). 자동 단계가 상한 근처 또는 15일 뒤 출시")
             sent[key] = "ready"
-        elif sent[key] == "ready" and (p.get("polish") or 0) >= pmax * 0.98:
+        elif sent[key] == "ready" and _polish_ratio(p.get("polish")) >= pmax * 0.98:
             out.append(f"SW 다듬기 상한: {p['name']}(id {p['id']}) 더 미뤄도 품질이 안 오름 → 출시 결정")
             sent[key] = "max"
     s["software"] = {"projects": projs, "polishMax": pmax,
