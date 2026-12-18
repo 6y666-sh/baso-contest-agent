@@ -150,7 +150,22 @@ def main():
         except Exception as e:
             game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"대기 중 오류: {str(e)[:200]}"})
         # 총괄 점검이 하루(약 2분)보다 길면 날이 바뀌어 있으므로, 며칠이든 그날 마감 전에 소진한다(맥 시험에서 발견)
-        step("apsweep", "apsweep.py", g.get("dayIndex", day), 120)
+        swept = g.get("dayIndex", day)
+        if swept > day:
+            # 기다리는 동안 이미 다음 날이 됐으면(앞 단계가 길었음) 소진보다 새 날 판매가 먼저
+            game.log({"type": "observation", "role": "auto", "day": swept,
+                      "note": f"{day}일차 마감을 놓침 — 소진 없이 {swept}일차 판매부터", "llmTokens": 0})
+            continue
+        step("apsweep", "apsweep.py", swept, 120)
+        # 소진이 길어 이미 날이 바뀌었으면 다음 날을 또 기다리지 않는다(기다리면 하루를 통째로 건너뜀, 주인 @실행 12-18)
+        try:
+            now_day = game.raw_call("get_status")["gameDate"]["dayIndex"]
+        except Exception:
+            now_day = swept
+        if now_day > swept:
+            game.log({"type": "observation", "role": "auto", "day": now_day,
+                      "note": f"소진 중 날이 바뀜({swept}→{now_day}) — 다음 날 기다리기 건너뜀", "llmTokens": 0})
+            continue
         for _ in range(10):
             health.beat("next-day", day)
             try:
