@@ -8,7 +8,7 @@
 루프는 돈이 크게 나가는 결정을 하지 않는다(그건 총괄과 관문). 작업이 3번 연달아 실패하면 health 가 그 작업을 멈추고 총괄 신호를 낸다.
 보통 repair.py(수리 담당)가 이 루프를 띄우고 지킨다.
 사용: python3 loop.py [--no-llm]"""
-import sys, os, time, subprocess
+import sys, os, time, subprocess, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import game, state, health
 
@@ -47,6 +47,23 @@ def step(name, script, day, timeout):
                   "note": f"{name} 실패: {str(e)[:250]}" + (" → 3연속, 3일 멈춤" if stopped else "")})
 
 
+STRATEGY_EVERY = 15  # 게임일(실제 약 30분)
+
+
+def strategy_due(s):
+    if os.path.exists(os.path.join(game.HERE, "strategy.pid")):
+        return False
+    try:
+        m = json.load(open(os.path.join(game.HERE, "strategy.json")))
+    except Exception:
+        return True  # 시작 직후 1번
+    last = m.get("updatedDay") or 0
+    if s["day"] - last >= STRATEGY_EVERY:
+        return True
+    sig = " ".join(s.get("signals") or [])
+    return ("실험 판정" in sig or "사건" in sig) and s["day"] - last >= 3
+
+
 def main():
     no_llm = "--no-llm" in sys.argv
     last_check = -999
@@ -65,6 +82,14 @@ def main():
                   "signals": s["signals"], "llmTokens": 0, "gameCalls": game.calls_made()})
         if s["daysLeft"] is not None and s["daysLeft"] <= 0:
             report(); break
+        if not no_llm and strategy_due(s):  # 신사업 부서: 뒤에서 돌고 루프는 기다리지 않음
+            try:
+                subprocess.Popen([sys.executable, os.path.join(game.HERE, "strategy.py")],
+                                 stdout=open(os.path.join(game.HERE, "logs", "strategy.out"), "a"), stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+                game.log({"type": "observation", "role": "auto", "note": "신사업 부서 시작", "day": day})
+            except Exception as e:
+                game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"신사업 부서 시작 실패: {str(e)[:200]}"})
         if s.get("phase") != "선점":  # 선점 단계에선 자리 잡기가 판매보다 급해서 총괄을 먼저
             step("daily", "daily.py", day, 180)
         # 선점 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다(초반 속도 집중)

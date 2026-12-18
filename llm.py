@@ -4,10 +4,10 @@
 import json, os, subprocess, sys, tempfile, threading
 import game
 
-MODELS = {"chief": "claude-opus-5-5", "invest": "claude-sonnet-5-5", "deal": "claude-sonnet-5-5",
+MODELS = {"chief": "claude-opus-5-5", "strategy": "claude-sonnet-5-5", "invest": "claude-sonnet-5-5", "deal": "claude-sonnet-5-5",
           "finance": "claude-haiku-5-5", "ops": "claude-haiku-5-5", "repair": "claude-haiku-5-5"}
-EFFORT = {"chief": "high", "invest": "medium", "deal": "medium", "finance": "low", "ops": "low", "repair": "low"}
-MAX_TURNS = {"chief": 25, "invest": 12, "deal": 10, "finance": 6, "ops": 10, "repair": 2}
+EFFORT = {"chief": "high", "strategy": "medium", "invest": "medium", "deal": "medium", "finance": "low", "ops": "low", "repair": "low"}
+MAX_TURNS = {"chief": 25, "strategy": 12, "invest": 12, "deal": 10, "finance": 6, "ops": 10, "repair": 2}
 CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
 TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "900"))
 

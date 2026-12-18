@@ -75,6 +75,13 @@ def main():
     r = llm.run("chief", SYSTEM, user, cycle=cid, dry=DRY)
     final = r.get("result") or ""
     game.log({"type": "decision", "role": "chief", "summary": final[-1500:], "rolesCalled": roles})
+    m = re.search(r"배운 것\s*[:：]\s*(.+)", final)
+    if m and not DRY:
+        try:
+            import strategy
+            strategy.add_lesson(m.group(1).strip().splitlines()[0])  # 신사업 메모 교훈 칸에 쌓아 다음 점검에 다시 읽힘
+        except Exception:
+            pass
 
     t1 = llm.totals()
     used = {k: t1[k] - t0[k] for k in t1}

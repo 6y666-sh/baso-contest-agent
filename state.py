@@ -77,10 +77,26 @@ def build(prev=None):
         sig += exit_signals(s, fac, prev)  # 손절 신호(I-9, 주인 12-18 @실행)
     except Exception as e:
         game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"손절 감시 오류: {str(e)[:200]}"})
+    try:
+        sig += experiment_signals(s)  # 블루오션 실험 판정일(주인 @실행 12-18)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"실험 감시 오류: {str(e)[:200]}"})
     s["signals"] = sig
     try:
         import intel
         s["competitors"] = intel.summary()  # 경쟁사 장부 요약: 총괄은 점검마다 읽고 결론 한 줄
+    except Exception:
+        pass
+    try:  # 신사업 부서의 전략 메모: 총괄·담당이 매 점검 맨 먼저 읽는다
+        st_memo = json.load(open(os.path.join(game.HERE, "strategy.json")))
+        s["strategy"] = {k: st_memo.get(k) for k in ("updatedDay", "direction", "hypotheses", "experimentIdeas", "watch", "lessons")}
+        if len(json.dumps(s["strategy"], ensure_ascii=False)) > 2500:
+            s["strategy"]["experimentIdeas"] = (st_memo.get("experimentIdeas") or [])[:3]
+    except Exception:
+        pass
+    try:
+        ex = json.load(open(os.path.join(game.HERE, "experiments.json")))
+        s["experiments"] = [{k: e.get(k) for k in ("x", "y", "type", "item", "total", "successMetric", "judgeDay", "status")} for e in ex][-6:]
     except Exception:
         pass
     for k in ("doNotTouch", "day1", "cycleNo"):  # 사람이 정한 금지 목록·첫날 스캔은 날마다 이어 간다
@@ -113,6 +129,21 @@ def software_signals(s, prev):
 
 
 EXIT_DAYS = 15  # 조건이 15게임일 이어지면 신호(그 뒤 15일마다 다시)
+
+
+def experiment_signals(s):
+    """판정일이 된 진행 중 실험을 총괄에게 알린다(성공이면 실측 근거로 일반 관문 거쳐 확장, 실패면 매각)."""
+    try:
+        ex = json.load(open(os.path.join(game.HERE, "experiments.json")))
+    except Exception:
+        return []
+    out = []
+    for e in ex:
+        if e.get("status") == "active" and s["day"] >= (e.get("judgeDay") or 9e9):
+            f = next((x for x in s.get("facilities", []) if x.get("x") == e.get("x") and x.get("y") == e.get("y")), {})
+            out.append(f"실험 판정: {e.get('type')} ({e.get('x')},{e.get('y')}) 성공 기준 '{e.get('successMetric')}' vs 30일 순이익 {f.get('periodProfit')}, "
+                       f"어제 {f.get('yesterdayProfit')} — 성공이면 실측 근거로 확장 검토, 실패면 매각(post_sale). 판정 뒤 experiments.json status 를 바꿀 것")
+    return out
 
 
 def exit_signals(s, fac, prev):

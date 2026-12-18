@@ -64,6 +64,8 @@ def total_cost(req, rules):
             return 0, f'{typ} 라인을 정할 수 없음(line/recipe/item 필요)', f'{typ} 라인 미지정 — 라인비 모르면 차단(L-17)'
         ratio = max(fs[size]['cost'], SMALL_LINE_FLOOR)
         line, lname = lines[key]['cost'] * ratio, key
+        if req.get('experiment'):
+            line *= EXP_LINE_BUFFER  # 실험은 라인비를 넉넉히(주인 @실행 12-18)
     if base is None:
         if not req.get('cost'):
             return 0, f'{typ} 설치비 규칙 없음', f'{typ} 설치비를 계산할 수 없고 cost 도 없음 — 차단'
@@ -86,6 +88,12 @@ DEP_PER_YEAR = 0.14
 HAIRCUT = {'formula': 0.7, 'comparable': 0.8, 'actual': 0.85}  # 추정 근거별 보수 계수
 PAYBACK_MARGIN = 0.5  # 기대 이득 >= 깎이는 가치 x 0.5
 UPGRADE_OK = ('mine', 'oilwell', 'retail')  # 증설은 도구 설명대로 광산·유정·상점만(발전소 등 즉시 대형은 허점 의심 L-15)
+# 블루오션 실험 등급(주인 @실행 12-18): 작게 먼저 들어가 보고 되는 것만 키운다
+EXP_CASH_EACH = 0.05     # 실험 1건 현금의 5% 이내
+EXP_CASH_ALL = 0.10      # 진행 중 실험 합계 10% 이내
+EXP_MIN_DAYS_LEFT = 90   # 키워서 벌 시간이 있어야 함
+EXP_LINE_BUFFER = 1.2
+EXP_RECOVERY = 0.8       # 실패 때 매각 회수율(실측)
 SMALL_MINE_DAILY_VALUE = 20000  # 소형 광산·유정 하루 산출 가치(자원 무관 약 2만 달러, 215일차 관찰)
 
 
@@ -145,8 +153,8 @@ def payback(req, total, rep):
     loss = total * INSTANT_LOSS + total * DEP_PER_YEAR * max(left, 0) / 365
     earn_months = max(0, left - ramp) / 30
     gain = eff * earn_months - loss
-    margin = PAYBACK_MARGIN  # 단계별 특례 없음(대본 금지, 주인 12-18)
-    ok = gain >= margin * loss
+    margin = 0.0 if req.get('experiment') else PAYBACK_MARGIN  # 실험은 기대 이득 > 0 + 최악 손실 한도(experiment 항목)로 판정
+    ok = gain > 0 if margin == 0 else gain >= margin * loss
     pay_days = (loss / eff * 30 + ramp) if eff > 0 else 9999
     note = (f'월 순이익 추정 {mp:,.0f}({basis}, x{HAIRCUT.get(basis, 0.7)}={eff:,.0f}) x 버는 기간 {earn_months:.1f}달'
             f'(남은 {left}일 - 준비 {ramp}일) - 깎이는 가치 {loss:,.0f}(즉시 {INSTANT_LOSS:.0%}+감가) = 기대 이득 {gain:,.0f} '
@@ -257,7 +265,8 @@ def run(req, dry=False):
             g = call('get_software_market').get('games', [])
             res['price'] = (True, f'SW 현물 시세 없음, 출시작 {len(g)}개(판매 중 {sum(1 for x in g if x.get("live"))}), 평균가 {sum(x.get("price",0) for x in g)/max(1,len(g)):.1f}')
         else:
-            res['price'] = (False, f'{item} 시세 없음(품목 키 확인)')
+            ev = (req.get('experiment') or {}).get('demandEvidence')
+            res['price'] = (bool(ev), f'{item} 현물 시세 없음 — 실험 수요 근거: {ev}' if ev else f'{item} 시세 없음(품목 키 확인)')
     elif item:
         it = its[0]
         h = it['history']
@@ -301,6 +310,30 @@ def run(req, dry=False):
             d = min(near, key=lambda d: max(abs(d[2] - a['x']), abs(d[3] - a['y'])))
             res['quality'] = (d[5] >= 50, f"매장지 {d[0]} ({d[2]},{d[3]}) 품질 {d[5]}, 매장량 {d[6]} (기준 50 이상)")
 
+    # 11. 블루오션 실험 등급
+    exp = req.get('experiment')
+    if exp:
+        why, need = [], ['hypothesis', 'testDays', 'successMetric', 'demandEvidence']
+        miss = [k for k in need if not exp.get(k)]
+        if miss:
+            why.append(f'실험 기록 빠짐: {miss}')
+        if a.get('size', 'small') != 'small':
+            why.append('실험은 소형만')
+        if req.get('loan'):
+            why.append('실험은 대출 금지')
+        dl = days_left()
+        if dl < EXP_MIN_DAYS_LEFT:
+            why.append(f'남은 {dl}일 < {EXP_MIN_DAYS_LEFT}일')
+        tot = req.get('cost') or total
+        if tot > EXP_CASH_EACH * cash:
+            why.append(f'총액 {tot:,.0f} > 현금 5% {EXP_CASH_EACH * cash:,.0f}')
+        act = sum(e.get('total', 0) for e in load_experiments() if e.get('status') == 'active')
+        if act + tot > EXP_CASH_ALL * cash:
+            why.append(f'진행 중 실험 {act:,.0f} + 이번 {tot:,.0f} > 현금 10% {EXP_CASH_ALL * cash:,.0f}')
+        worst = tot * (1 - EXP_RECOVERY) + (fixed or 0) * 0  # 매각 손실(운영 적자는 시험 기간 퇴출 조건으로 묶음)
+        res['experiment'] = (not why, '; '.join(why) if why else
+                             f"실험 통과: 가설 '{str(exp.get('hypothesis'))[:80]}', 시험 {exp.get('testDays')}일, 성공 기준 {exp.get('successMetric')}, 최악 손실 약 {worst:,.0f}")
+
     passed = all(v[0] for v in res.values())
     lines = [f'[{"통과" if ok else "불통과"}] {k}: {note}' for k, (ok, note) in res.items()]
     gate = {k: {'pass': v[0], 'note': v[1]} for k, v in res.items()}
@@ -316,6 +349,8 @@ def run(req, dry=False):
         out['result'] = game.raw_call(req['tool'], req.get('args', {}))
         if 'error' not in out['result']:
             save_exit_rule(req)
+            if req.get('experiment'):
+                record_experiment(req, out['result'])
     return out
 
 
@@ -336,6 +371,29 @@ def save_exit_rule(req):
     rules[f"{a['x']},{a['y']}"] = dict(req.get('exitRule') or {}, item=req.get('item'), tool=req.get('tool'),
                                         setDay=day, checkAfterDay=day + RAMP.get(a.get('size', 'small'), 30))
     tmp = p + '.tmp'; json.dump(rules, open(tmp, 'w'), ensure_ascii=False, indent=1); os.replace(tmp, p)
+
+
+
+EXP_FILE = os.path.join(game.HERE, 'experiments.json')
+
+
+def load_experiments():
+    try:
+        return json.load(open(EXP_FILE))
+    except Exception:
+        return []
+
+
+def record_experiment(req, result):
+    """실험 기록: 판정일 = 오늘 + 가동 준비(소형 30일) + 시험 기간. 판정 신호는 state.py 가 낸다."""
+    a, e = req.get('args', {}), req.get('experiment', {})
+    day = game.raw_call('get_status')['gameDate']['dayIndex']
+    ex = load_experiments()
+    ex.append({'x': a.get('x'), 'y': a.get('y'), 'type': a.get('type'), 'item': req.get('item'), 'total': req.get('cost'),
+               'hypothesis': e.get('hypothesis'), 'successMetric': e.get('successMetric'), 'demandEvidence': e.get('demandEvidence'),
+               'testDays': e.get('testDays'), 'startDay': day, 'judgeDay': day + RAMP['small'] + int(e.get('testDays') or 10),
+               'status': 'active', 'result': str(result)[:200]})
+    tmp = EXP_FILE + '.tmp'; json.dump(ex, open(tmp, 'w'), ensure_ascii=False, indent=1); os.replace(tmp, EXP_FILE)
 
 
 if __name__ == '__main__':
