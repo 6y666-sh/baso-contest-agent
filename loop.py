@@ -62,12 +62,14 @@ def bg_running(name):
             game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"{name} 시간 초과로 종료"})
             return False
         return True
-    if p[0].returncode != 0:
-        try:
-            import health
+    try:  # 뒤에서 돈 점검도 성공하면 연속 실패를 0으로(주인 @실행 12-18)
+        import health
+        if p[0].returncode != 0:
             health.fail(name, f"exit {p[0].returncode}", None)
-        except Exception:
-            pass
+        else:
+            health.ok(name)
+    except Exception:
+        pass
     BG.pop(name, None)
     return False
 

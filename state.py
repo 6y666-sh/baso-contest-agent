@@ -15,6 +15,14 @@ def seconds_left():
     return float(CONTEST_END) - time.time() if CONTEST_END else None
 
 
+def monthly_fixed(report):
+    """월 보고서 한 달치에서 매달 나가는 비용만(법인세 연말 정산 kind tax 는 뺌)."""
+    items = report.get("items") or []
+    if not items:
+        return -report.get("total", 0)
+    return -sum(i.get("amount", 0) for i in items if i.get("kind") != "tax")
+
+
 def build(prev=None):
     st = game.raw_call("get_status")
     rep = game.raw_call("get_company_report")
@@ -24,7 +32,10 @@ def build(prev=None):
     fac = rep.get("operations", {}).get("facilities", [])
     daily = sum(f.get("yesterdayProfit", 0) for f in fac)
     mr = rep.get("pnl", {}).get("monthlyReports", [])
-    fixed = -mr[0]["total"] if mr else (prev or {}).get("monthlyFixed", 0)
+    # 월 고정비 = 지난달 비용에서 법인세(연 1회, kind "tax")를 뺀 것. 법인세는 실제 내는 날이 30일 안이면 예측에서만 뺀다(주인 @실행 12-18)
+    fixed = monthly_fixed(mr[0]) if mr else (prev or {}).get("monthlyFixed", 0)
+    tax = st.get("tax") or {}
+    tax30 = (tax.get("estimatedDue") or 0) if (tax.get("nextDueDay") or 10**9) - day <= 30 else 0
     fin = rep.get("finance", {})
     eco_loans = game.raw_call("get_economy").get("loans")  # loanId 포함(repay_loan 에 필요)
     cash = st["company"]["cash"]
@@ -45,7 +56,8 @@ def build(prev=None):
         "cash": round(cash), "value": rep.get("value", {}).get("value"), "rank": rep.get("value", {}).get("rank"),
         "valueBreakdown": rep.get("value", {}).get("breakdown"),
         "monthlyFixed": round(fixed), "dailyOperatingProfit": round(daily),
-        "cash30dForecast": round(cash + daily * 30 - fixed),
+        "cash30dForecast": round(cash + daily * 30 - fixed - tax30),
+        "taxDueIn30d": round(tax30), "taxNextDueDay": tax.get("nextDueDay"),
         "loans": eco_loans or fin.get("loans"), "loanLimits": fin.get("loanLimits"),
         "grade": cr.get("grade"), "newRates": cr.get("rates"),
         "actionPoints": st["actionPoints"]["left"],

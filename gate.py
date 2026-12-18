@@ -200,14 +200,16 @@ def run(req, dry=False):
 
     # 2. 대출·현금 영향 (30일 예측)
     daily = sum(f.get('yesterdayProfit', 0) for f in rep['operations']['facilities'])
-    try:
-        fixed = req.get('monthlyFixed') or json.load(open(os.path.join(game.HERE, 'state.json'))).get('monthlyFixed', 0)
-    except Exception:
-        fixed = 0
+    # 월 고정비는 법인세(연 1회)를 뺀 값, 법인세는 30일 안에 낼 때만 따로 뺀다(주인 @실행 12-18)
+    import state as _state
+    mr = rep.get('pnl', {}).get('monthlyReports', [])
+    fixed = req.get('monthlyFixed') or (_state.monthly_fixed(mr[0]) if mr else 0)
+    tx = st.get('tax') or {}
+    tax30 = (tx.get('estimatedDue') or 0) if (tx.get('nextDueDay') or 10**9) - st['gameDate']['dayIndex'] <= 30 else 0
     cost, loan = req.get('cost', 0), req.get('loan', 0)
-    forecast = cash + daily * 30 - fixed - cost + loan
+    forecast = cash + daily * 30 - fixed - tax30 - cost + loan
     ok2 = forecast >= 0.5 * fixed
-    note2 = f'현금 {cash:,.0f}, 하루 영업이익 {daily:,.0f}, 월 고정비 {fixed:,.0f}, 투자 {cost:,.0f}, 대출 {loan:,.0f} → 30일 예측 {forecast:,.0f} (기준 {0.5*fixed:,.0f})'
+    note2 = f'현금 {cash:,.0f}, 하루 영업이익 {daily:,.0f}, 월 고정비(법인세 뺌) {fixed:,.0f}, 30일 안 법인세 {tax30:,.0f}, 투자 {cost:,.0f}, 대출 {loan:,.0f} → 30일 예측 {forecast:,.0f} (기준 {0.5*fixed:,.0f})'
     if loan:
         rate, ap = req.get('rate'), req.get('annualProfit', 0)
         if not rate or not cost:
