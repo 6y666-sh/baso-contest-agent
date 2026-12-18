@@ -85,6 +85,57 @@ def labor_surplus(job_of, st, scan):
     return out
 
 
+def cost_table(types, cash):
+    """후보 시설의 소형 총비용·실험 최악 손실을 관문(gate.py)과 같은 코드로 계산(주인 @실행 12-18: LLM 이 어림하지 않게).
+    땅값은 빼고(자리마다 다름, 보통 수만 달러), 라인 시설은 라인별 값의 최저~최고."""
+    import gate
+    rules = game.raw_call("get_rules")
+    names = {k: (v or {}).get("name") for k, v in rules["buildings"].items()}
+    lim = gate.EXP_LOSS_EACH * cash
+    out = {}
+    for t in sorted(set(types)):
+        if t not in rules["buildings"]:
+            continue
+        base = {"tool": "build", "args": {"type": t, "size": "small"}, "land": 0, "experiment": {"testDays": 20}}
+        vals = []
+        tot, note, block = gate.total_cost(base, rules)
+        if block and t in gate.LINE_TYPES:
+            for ln in (rules["facilities"].get(t, {}).get("lines") or {}):
+                tt, nn, bb = gate.total_cost(dict(base, line=ln), rules)
+                if not bb:
+                    vals.append((tt, ln))
+        elif not block:
+            vals.append((tot, None))
+        if not vals:
+            out[t] = {"name": names.get(t), "note": note}
+            continue
+        rows = []
+        for tt, ln in vals:
+            w, wn = gate.exp_worst_loss(base, tt, rules, base["experiment"])
+            rows.append({"line": ln, "smallTotal": round(tt), "worstLoss": round(w), "fitsExperiment": w <= lim})
+        rows.sort(key=lambda r: r["smallTotal"])
+        out[t] = {"name": names.get(t), "experimentLossLimit": round(lim),
+                  "options": rows if len(rows) <= 4 else rows[:2] + rows[-2:]}
+    return out
+
+
+def fix_costs(out, table):
+    """메모 checkedCandidates 의 costEst 를 표 값으로 맞춘다(어긋나면 교훈 로그)."""
+    for c in out.get("checkedCandidates") or []:
+        txt = str(c.get("candidate", ""))
+        hit = next((t for t, v in table.items() if t in txt or (v.get("name") and v["name"] in txt)), None)
+        if not hit or not table[hit].get("options"):
+            continue
+        o = table[hit]["options"][0]
+        est = c.get("costEst") or 0
+        if est and abs(est - o["smallTotal"]) > 0.2 * o["smallTotal"]:
+            game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy",
+                      "note": f"신사업 부서 비용 어림 {est:,.0f} != 관문 계산 {o['smallTotal']:,.0f}({hit} 소형) — 표 값으로 고침"})
+        c["costEst"] = o["smallTotal"]
+        c["why"] = (str(c.get("why") or "") + f" [관문 계산: 소형 총비용 {o['smallTotal']:,.0f}(땅 별도), 최악 손실 {o['worstLoss']:,.0f}, 실험 한도 {table[hit]['experimentLossLimit']:,.0f}]")[:600]
+    return out
+
+
 def main():
     if os.path.exists(PID):
         try:
@@ -102,6 +153,9 @@ def main():
         job_of, lstat = labor_view()
         fscan = filter_scan(scan, job_of, lstat)
         surplus = labor_surplus(job_of, lstat, scan)
+        cand_types = [e["type"] for e in fscan["emptyIndustries"]] + [f["type"] for g in surplus for f in g["facilities"]] + \
+                     [m.get("facility") for i in fscan["shortItems"] for m in i["makers"]]
+        ctab = cost_table([t for t in cand_types if t], (s.get("spendableCash") or s.get("cash") or 0))
         game.log({"type": "observation", "role": "strategy", "laborPrefilter": fscan["blockedByLabor"],
                   "kept": [e["type"] for e in fscan["emptyIndustries"]] + [i["item"] for i in fscan["shortItems"]], "llmTokens": 0})
         brief = {k: s.get(k) for k in ("day", "daysLeft", "phase", "cash", "value", "rank", "monthlyFixed", "cash30dForecast",
@@ -109,10 +163,12 @@ def main():
         user = ("회사 상태:\n" + json.dumps(brief, ensure_ascii=False) +
                 "\n\n빈 시장 스캔(scan, 인력 관문에 막힐 업종은 미리 뺌):\n" + json.dumps(fscan, ensure_ascii=False) +
                 "\n\n직군별 인력(labor, gate 1번 기준 blocked=실업 2% 미만이고 미충원 50 초과):\n" + json.dumps(lstat, ensure_ascii=False) +
+                "\n\n후보 소형 비용표(costTable, 관문과 같은 코드로 계산: smallTotal=땅 뺀 소형 총비용, worstLoss=실험 최악 손실, fitsExperiment=1건 한도 안):\n" + json.dumps(ctab, ensure_ascii=False) +
                 "\n\n인력 남는 직군에서 출발한 후보(laborSurplus: 실업률 높은 순, 그 직군이 일하는 시설 — 빈 업종이 아니어도 본다):\n" + json.dumps(surplus, ensure_ascii=False) +
                 "\n\n이전 전략 메모:\n" + json.dumps(memo, ensure_ascii=False) +
                 "\n\n필요한 것만 도구로 확인하고(최근 사건, 60일 시세, 인력, 규칙) 새 전략 메모를 JSON 으로 내라. "
-                "남은 후보(emptyIndustries·shortItems) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_rules 건물·라인 비용(소형 총비용), get_market 60일 시세나 수요 근거, "
+                "비용과 최악 손실은 직접 어림하지 말고 costTable 값을 그대로 쓴다(costEst = smallTotal). "
+                "남은 후보(emptyIndustries·shortItems·laborSurplus) 중 2~3개는 꼭 도구로 숫자를 확인한다: get_market 60일 시세나 수요 근거, "
                 "get_labor_market 필요 직군. 확인한 결과는 checkedCandidates 에 후보마다 비용·수요 근거·판정(실험안|보류|불가)·이유를 적는다. 확인 없이 '현금 보유'로 끝내지 않는다. "
                 "blockedByLabor 업종과 labor 가 blocked 인 직군이 필요한 사업은 실험안에 넣지 않는다(관문 1번에 막힘). tight 직군은 필요 인원이 (50-미충원) 이하일 때만. "
                 "실측 근거·경쟁사 사례가 없다는 이유로 hold 판정하지 않는다(주인 원칙): 최악 손실이 한도 안이면 experiment 로 낸다. "
@@ -122,6 +178,7 @@ def main():
         if not out:
             game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy", "note": f"메모 생성 실패: {str(r.get('result'))[:200]}"})
             return
+        out = fix_costs(out, ctab)
         n_left = len(fscan["emptyIndustries"]) + len(fscan["shortItems"])
         if n_left and len(out.get("checkedCandidates") or []) < min(2, n_left):
             game.log({"type": "evaluation", "subtype": "lesson", "role": "strategy",
