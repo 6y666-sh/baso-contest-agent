@@ -160,9 +160,22 @@ def add_followups(items, day, dry=False):
 def followup_signals(day, dry=False):
     """기한이 된 미뤄 둔 일을 신호로(한 번), 60일 지난 끝난 일은 지움."""
     fs = _load_follow(); out = []
-    for f in fs:
-        if f.get("status") == "open" and day >= f["day"]:
-            out.append(f"미뤄 둔 일 도래: {f['what']} ({f['made']}일에 {f['day']}일로 미룸{', 시설 ' + str(f['buildingId']) if f.get('buildingId') else ''})")
+    due = [f for f in fs if f.get("status") == "open" and day >= f["day"]]
+    acts = {}
+    if any(f.get("buildingId") for f in due):  # 그 시설의 그사이 행동 결과를 붙임: 매각 등이 실제로 됐는지부터 보게(주인 @실행 12-18)
+        for r in read_logs():
+            a = r.get("args") or {}
+            bid = a.get("buildingId") or (a.get("args") or {}).get("buildingId")
+            if bid and r.get("type") == "decision" and r.get("tool"):
+                acts.setdefault(bid, []).append(f"{_day(r)}일 {r['tool']} {'성공' if r.get('ok') else '실패: ' + str(r.get('result'))[:80]}")
+    for f in due:
+        b = f.get("buildingId")
+        if True:
+            hist = ""
+            if b:
+                xs = [x for x in acts.get(b, []) if (int(x.split("일")[0]) if x.split("일")[0].isdigit() else 0) >= f["made"]]
+                hist = (" — 그사이 이 시설 행동: " + "; ".join(xs[-3:])) if xs else " — 그사이 이 시설에 성공한 행동 기록 없음(요청이 실제로 됐는지부터 확인)"
+            out.append(f"미뤄 둔 일 도래: {f['what']} ({f['made']}일에 {f['day']}일로 미룸{', 시설 ' + str(b) if b else ''}){hist}")
             f["status"] = "signaled"; f["signaledDay"] = day
     fs = [f for f in fs if not (f.get("status") != "open" and day - (f.get("signaledDay") or f["day"]) > KEEP_DAYS)]
     if not dry:

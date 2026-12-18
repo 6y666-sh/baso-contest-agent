@@ -35,11 +35,11 @@ def sell(day, eco, ss):
         q = int(inv.get(item, 0) or 0)
         s = ss.setdefault(item, {"up": 1.10, "lastQty": 0, "lastDay": None})
         if s["lastDay"] is not None and s["lastDay"] < day and s["lastQty"] > 0:
-            left = max(0, q - prod.get(item, 0)) / max(1, s["lastQty"])
+            left = max(0, q - prod.get(item, 0) - s.get("held", 0)) / max(1, s["lastQty"])  # 일부러 보관한 수량은 안 팔린 것으로 안 셈
             health.fill(item, 1 - min(1, left))
             s["up"] = min(MAXUP, s["up"] + 0.02) if left < 0.3 else max(MINUP, s["up"] - 0.03)
         if q <= 0:
-            s["lastQty"] = 0
+            s["lastQty"] = 0; s["held"] = 0
             continue
         m = (game.raw_call("get_market", {"item": item, "days": 60}).get("items") or [{}])[0]
         price = m.get("price")
@@ -51,11 +51,13 @@ def sell(day, eco, ss):
         hist = [h[1] for h in (m.get("history") or []) if isinstance(h, (list, tuple)) and len(h) > 1 and h[1]]
         med = sorted(hist)[len(hist) // 2] if len(hist) >= 20 else None
         made = prod.get(item, 0) or 0
+        s["held"] = 0
         if med and price < med * (1 - SOFT_DROP) and made > 0 and q <= made * HOLD_DAYS:
             keep = q - max(1, q // 2)
             game.log({"type": "decision", "role": "daily", "subtype": "sell_pace", "day": day, "item": item,
                       "why": f"시세 {price:,.2f} < 60일 중앙값 {med:,.2f}의 {1 - SOFT_DROP:.2f}배 → {q}개 중 {q - keep}개만 판매, {keep}개 보관(보관 상한 하루 생산 {HOLD_DAYS}일치)", "llmTokens": 0})
             q -= keep
+            s["held"] = keep
         hl = s.setdefault("log", [])
         hl.append([day, q, lp, round(price, 2)]); del hl[:-30]
         r = game.call("spot_trade", {"side": "sell", "item": item, "qty": q, "limitPrice": lp}, role="daily")
