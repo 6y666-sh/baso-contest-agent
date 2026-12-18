@@ -302,6 +302,12 @@ def invest_with_gate(req, dry=False):
     out = {"passed": g["passed"], "gate": "\n".join(g["lines"]), "result": _brief(g.get("result"))}
     if g["passed"] and not dry and req.get("tool") in VERIFY:
         out["verify"] = _brief(raw_call(VERIFY[req["tool"]], {}))
+    if g["passed"] and not dry and req.get("tool") in ("build", "lease_clinic"):
+        try:  # 채점기용 예측 장부(30게임일 뒤 실제와 비교, 주인 @실행 12-18)
+            import scorer
+            scorer.record(req, raw_call("get_status")["gameDate"]["dayIndex"])
+        except Exception as e:
+            log({"type": "evaluation", "subtype": "lesson", "role": "scorer", "note": f"예측 기록 실패: {str(e)[:150]}"})
     return out
 
 

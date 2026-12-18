@@ -106,6 +106,16 @@ def build(prev=None):
         sig += experiment_signals(s)  # 블루오션 실험 판정일(주인 @실행 12-18)
     except Exception as e:
         game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"실험 감시 오류: {str(e)[:200]}"})
+    try:  # 노동시장 경보(주인 @실행 12-18): 막혔던 직군이 열리면 신사업 재검토 신호
+        import labor
+        lsig, _ = labor.check(s["day"])
+        sig += lsig
+        s["labor"] = labor.brief()
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"노동시장 감시 오류: {str(e)[:200]}"})
+    w = (s.get("cashForecast") or {}).get("warning")
+    if w:
+        sig.append("현금 예측 경고: " + w)
     s["signals"] = sig
     try:
         import intel
@@ -127,6 +137,16 @@ def build(prev=None):
     try:
         import ads
         s["ads"] = ads.active_brief(s.get("day") or 0)
+    except Exception:
+        pass
+    try:  # 현금 흐름 예측(주인 @실행 12-18): 30·60일 현금, 정산·법인세 날짜, 60일 최저 현금, 투자 여력
+        import cashflow
+        s["cashForecast"] = cashflow.forecast(st, rep, reserved=rsv_amt)
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"현금 예측 오류: {str(e)[:200]}"})
+    try:
+        import scorer
+        s["scores"] = scorer.brief()
     except Exception:
         pass
     try:  # 일 없는 인건비(주인 @실행 12-18): 자동 단계가 줄이지만 남은 게 있으면 총괄도 본다

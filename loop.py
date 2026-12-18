@@ -95,6 +95,8 @@ def strategy_due(s):
     if s["day"] - last >= STRATEGY_EVERY:
         return True
     sig = " ".join(s.get("signals") or [])
+    if "인력 열림" in sig:  # 막혔던 직군이 열리면 바로 재검토(주인 @실행 12-18)
+        return s["day"] - last >= 1
     return ("실험 판정" in sig or "사건" in sig) and s["day"] - last >= 3
 
 
@@ -127,6 +129,11 @@ def main():
             except Exception as e:
                 game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"신사업 부서 시작 실패: {str(e)[:200]}"})
         step("daily", "daily.py", day, game.tun("DAILY_TIMEOUT"))
+        try:  # 사람이 읽는 로그 요약(logs/view/날짜.md, scores.md) — 주인 @실행 12-18
+            import logview
+            logview.update()
+        except Exception as e:
+            game.log({"type": "evaluation", "subtype": "lesson", "role": "auto", "note": f"로그 요약 실패: {str(e)[:150]}"})
         # 첫 3게임일은 매일, 15게임일까지 2일마다, 그 뒤 7일마다. 돈이 걸린 신호면 바로(총괄 점검은 뒤에서, 겹치지 않게)
         every = 1 if s.get("phase") == "선점" else FIRST_PHASE_EVERY if day - s["startDay"] < 15 else CHECK_EVERY_DAYS
         sig = " ".join(s["signals"] or [])

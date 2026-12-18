@@ -10,10 +10,11 @@
 환경변수: DAILY_SELL=0 / DAILY_EQUIP=0 으로 끌 수 있음(다른 프로그램이 같은 일을 할 때만)."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import game, health, ads, swq, idle
+import game, health, ads, swq, idle, scorer
 
 PATH = os.path.join(game.HERE, "sellstate.json")
 MINUP, MAXUP = 1.00, 1.20
+SOFT_DROP, HOLD_DAYS = 0.05, 10  # 판매량 조절: 시세가 60일 중앙값 -5% 밑이면 절반만, 보관은 하루 생산 10일치까지
 NOT_FOR_SALE = {"medical_equipment"}  # 우리가 쓰는 것
 
 
@@ -40,11 +41,23 @@ def sell(day, eco, ss):
         if q <= 0:
             s["lastQty"] = 0
             continue
-        m = (game.raw_call("get_market", {"item": item, "days": 2}).get("items") or [{}])[0]
+        m = (game.raw_call("get_market", {"item": item, "days": 60}).get("items") or [{}])[0]
         price = m.get("price")
         if not price:
             continue
         lp = round(price * s["up"], 2)
+        # 판매량 조절(주인 @실행 12-18): 시세가 60일 중앙값보다 5% 넘게 낮으면 우리 매도가 시세를 누르지 않게 절반만 내고 나머지는 보관.
+        # 보관이 하루 생산 HOLD_DAYS 일치를 넘으면 다 판다(보관비·재고 가치 하락 막기). 호가 상한 1.2배는 그대로.
+        hist = [h[1] for h in (m.get("history") or []) if isinstance(h, (list, tuple)) and len(h) > 1 and h[1]]
+        med = sorted(hist)[len(hist) // 2] if len(hist) >= 20 else None
+        made = prod.get(item, 0) or 0
+        if med and price < med * (1 - SOFT_DROP) and made > 0 and q <= made * HOLD_DAYS:
+            keep = q - max(1, q // 2)
+            game.log({"type": "decision", "role": "daily", "subtype": "sell_pace", "day": day, "item": item,
+                      "why": f"시세 {price:,.2f} < 60일 중앙값 {med:,.2f}의 {1 - SOFT_DROP:.2f}배 → {q}개 중 {q - keep}개만 판매, {keep}개 보관(보관 상한 하루 생산 {HOLD_DAYS}일치)", "llmTokens": 0})
+            q -= keep
+        hl = s.setdefault("log", [])
+        hl.append([day, q, lp, round(price, 2)]); del hl[:-30]
         r = game.call("spot_trade", {"side": "sell", "item": item, "qty": q, "limitPrice": lp}, role="daily")
         if failed(r):
             # 한 품목이 막혀도(예: 시세가 그 사이 내려 1.2배 상한 차단) 나머지 품목은 계속 판다(주인 @실행 12-18)
@@ -174,7 +187,8 @@ def main():
                          ("subsidy", lambda: subsidy(day), os.environ.get("DAILY_SUBSIDY", "1") != "0"),
                          ("release", lambda: release(day, ss, eco), os.environ.get("DAILY_RELEASE", "1") != "0"),
                          ("ads", lambda: ads.review(day), os.environ.get("DAILY_ADS", "1") != "0"),
-                         ("idle", lambda: idle.run(day, eco, ss), os.environ.get("DAILY_IDLE", "1") != "0")):
+                         ("idle", lambda: idle.run(day, eco, ss), os.environ.get("DAILY_IDLE", "1") != "0"),
+                         ("score", lambda: scorer.run(day, cash=cash)[0], os.environ.get("DAILY_SCORE", "1") != "0")):
         if not on or not health.enabled(name, day):
             continue
         try:

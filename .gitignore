@@ -11,3 +11,8 @@ ads.json
 tunables.json
 doctor.json
 doctor.out
+cashflow.json
+scores.json
+predictions.jsonl
+staffing.json
+sw_hold.json
