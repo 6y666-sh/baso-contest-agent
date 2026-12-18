@@ -119,6 +119,21 @@ def cost_table(types, cash):
     return out
 
 
+def compact_costs(cash):
+    """총괄·투자 담당용 모든 시설 소형 비용표(관문 코드 계산, 주인 @실행 12-18: 규칙표 기준가를 직접 읽어 10배로 오판한 사례).
+    {type: {"small": 총비용 또는 [최저, 최고], "worstLoss": 실험 최악 손실(최저), "fits": 실험 한도 안}}"""
+    rules = game.raw_call("get_rules")
+    tab = cost_table(list(rules["buildings"].keys()), cash)
+    out = {}
+    for t, v in tab.items():
+        o = v.get("options")
+        if not o:
+            continue
+        lo, hi = o[0]["smallTotal"], o[-1]["smallTotal"]
+        out[t] = {"small": lo if lo == hi else [lo, hi], "worstLoss": o[0]["worstLoss"], "fits": o[0]["fitsExperiment"]}
+    return out
+
+
 def fix_costs(out, table):
     """메모 checkedCandidates 의 costEst 를 표 값으로 맞춘다(어긋나면 교훈 로그)."""
     for c in out.get("checkedCandidates") or []:

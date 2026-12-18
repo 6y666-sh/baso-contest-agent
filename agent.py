@@ -63,6 +63,13 @@ def main():
     cid = f"d{s['day']}-{time.strftime('%H%M%S')}"
     game.set_cycle(cid)
     t0 = llm.totals()
+    try:  # 시설 소형 비용표(관문과 같은 코드 계산): 규칙표 기준가(대형 기준)를 직접 읽지 않게(주인 @실행 12-18)
+        import strategy as _sg
+        s["costTable"] = {"note": "small=소형 총비용(땅 별도, 라인 시설은 [최저,최고]), worstLoss=실험 최악 손실, fits=실험 1건 한도(현금 15%) 안. "
+                                  "get_rules buildings.cost 는 대형 기준가라 그대로 쓰지 말 것",
+                          "types": _sg.compact_costs(s.get("spendableCash") or s.get("cash") or 0)}
+    except Exception as e:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "chief", "note": f"비용표 실패: {str(e)[:200]}"})
     brief = json.dumps(s, ensure_ascii=False)
     proposals = {}
 
