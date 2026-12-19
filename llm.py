@@ -37,8 +37,12 @@ ROLES = ("chief", "invest", "deal", "finance", "ops", "repair")
 _DEFAULT_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4.1-flash-1214")
 MODELS = {r: os.environ.get(f"LLM_MODEL_{r.upper()}", _DEFAULT_MODEL) for r in ROLES}
 MAX_TURNS = {"chief": 25, "invest": 12, "deal": 10, "finance": 6, "ops": 10, "repair": 2}
-MAX_TOKENS = {"chief": 6000, "invest": 4000, "deal": 4000, "finance": 3000, "ops": 3000, "repair": 1500}  # 생각에도 토큰을 씀
-TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "300"))
+# 출력 토큰 한도: 생각(reasoning)에도 토큰을 씀. 12-19 6000 에서 총괄 답이 잘림(finish_reason=length).
+# 모델 최대 출력 384,000(게이트웨이 /models 기준). LLM_MAX_TOKENS 로 모든 담당을 한꺼번에 바꿀 수 있다.
+MAX_TOKENS = {"chief": 128000, "invest": 64000, "deal": 64000, "finance": 64000, "ops": 64000, "repair": 16000}
+if os.environ.get("LLM_MAX_TOKENS"):
+    MAX_TOKENS = {r: int(os.environ["LLM_MAX_TOKENS"]) for r in MAX_TOKENS}
+TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "600"))  # 긴 출력 대비
 TEAM_ID = os.environ.get("TEAM_ID", "baso-contest-agent")
 os.environ.setdefault("LANGFUSE_HOST", "https://langfuse.bluestar.games")
 
@@ -85,7 +89,7 @@ def _langfuse_handler(role, cycle, dry):
     try:
         from langfuse.callback import CallbackHandler
         return CallbackHandler(user_id=TEAM_ID, session_id=cycle or None, trace_name=f"contest-{role}",
-                               tags=["contest", role] + (["dry"] if dry else []), timeout=5, max_retries=1)
+                               tags=["contest", role] + (["dry"] if dry else []), timeout=5, max_retries=3)
     except Exception as e:  # 트레이스 실패가 게임을 멈추면 안 된다
         game.log({"type": "evaluation", "subtype": "lesson", "role": "langfuse", "note": f"Langfuse 준비 실패: {e}"[:300]})
         return None
@@ -103,6 +107,7 @@ def run(role, system, prompt, json_schema=None, cycle=None, dry=False):
     import policy
     policy.DRY = bool(dry) or os.environ.get("AGENT_DRY") == "1"  # 예전엔 mcp_proxy 하위 프로세스가 환경변수로 받던 값
     handler = _langfuse_handler(role, cycle, dry)
+    game._lf["llmRole"] = role  # 이 담당 안의 게임 호출 표시
     kw = {"response_format": ToolStrategy(json_schema)} if json_schema else {}
     msgs, err, structured = [], None, None
     try:
@@ -118,6 +123,7 @@ def run(role, system, prompt, json_schema=None, cycle=None, dry=False):
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:500]
     finally:
+        game._lf["llmRole"] = None
         if handler:
             try:
                 handler.flush()

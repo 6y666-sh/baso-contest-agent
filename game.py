@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BASO 게임 MCP 호출 래퍼: 도구 화이트리스트, 조회/행동 구분, 4단계 확인, 로그.
 환경변수 BASO_MCP_URL 에 대회 회사 연결 주소(…/mcp?token=lnk_…)를 넣는다. 토큰은 파일에 쓰지 않는다."""
-import json, os, time, urllib.request, datetime, uuid
+import json, os, sys, time, urllib.request, datetime, uuid
 
 URL = os.environ.get("BASO_MCP_URL", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +43,62 @@ def set_cycle(cid):
     _cycle["id"] = cid
 
 
+# ---- Langfuse: LLM 을 거치지 않는 자동 작업(day1·daily·apsweep·loop·state·repair)까지 모든 게임 도구 호출과 로그를 남긴다 ----
+# 키(LANGFUSE_PUBLIC_KEY·LANGFUSE_SECRET_KEY)가 없거나 langfuse 가 없거나 서버가 안 되면 조용히 건너뛴다(게임은 계속).
+# trace 는 (스크립트, cycle) 마다 하나: 이름 contest-auto-<스크립트>, session = cycle. LLM 담당 안의 호출은 metadata.llmRole 로 표시.
+_lf = {"client": None, "traces": {}, "llmRole": None}
+SCRIPT = os.path.splitext(os.path.basename(sys.argv[0] if sys.argv and sys.argv[0] else "python"))[0] or "python"
+
+
+def _lf_client():
+    if _lf["client"] is None:
+        _lf["client"] = False
+        if os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY"):
+            try:
+                from langfuse import Langfuse
+                _lf["client"] = Langfuse(host=os.environ.get("LANGFUSE_HOST", "https://langfuse.bluestar.games"),
+                                         timeout=5, max_retries=3)
+            except Exception:
+                pass
+    return _lf["client"] or None
+
+
+def _lf_trace():
+    c = _lf_client()
+    if not c:
+        return None
+    cid = _cycle["id"] or "no-cycle"
+    key = (SCRIPT, cid)
+    if key not in _lf["traces"]:
+        _lf["traces"][key] = c.trace(name=f"contest-auto-{SCRIPT}", session_id=cid,
+                                     user_id=os.environ.get("TEAM_ID", "baso-contest-agent"),
+                                     tags=["contest", "auto", SCRIPT], metadata={"cycle": cid, "script": SCRIPT})
+    return _lf["traces"][key]
+
+
+def _lf_span(tool, args, out, t0, t1, err=None):
+    try:
+        tr = _lf_trace()
+        if tr:
+            bad = err or (isinstance(out, dict) and "error" in out)
+            tr.span(name=f"game.{tool}", input=args or {}, output=err or json.dumps(out, ensure_ascii=False)[:6000],
+                    start_time=t0, end_time=t1, level="ERROR" if bad else "DEFAULT",
+                    metadata={"llmRole": _lf["llmRole"], "act": tool in ALL_ACT})
+    except Exception:
+        pass
+
+
+def _lf_event(entry):
+    try:
+        tr = _lf_trace()
+        if tr:
+            tr.event(name=f"log.{entry.get('type')}", input={k: v for k, v in entry.items() if k != "proposal"},
+                     output=entry.get("proposal"), metadata={"role": entry.get("role"), "llmRole": _lf["llmRole"]},
+                     level="ERROR" if entry.get("subtype") == "lesson" else "DEFAULT")
+    except Exception:
+        pass
+
+
 def log(entry):
     """룰북 6장 5종 로그(observation/judgment/decision/authority/evaluation) + token 을 JSONL 로."""
     os.makedirs(LOG_DIR, exist_ok=True)
@@ -52,6 +108,7 @@ def log(entry):
     rec.update(entry)
     with open(os.path.join(LOG_DIR, now.strftime("%Y-%m-%d") + ".jsonl"), "a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    _lf_event(rec)
     return rec["logId"]
 
 
@@ -71,6 +128,17 @@ def _rpc(method, params, timeout=90):
 
 
 def raw_call(tool, args=None):
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        out = _raw_call(tool, args)
+    except Exception as e:
+        _lf_span(tool, args, None, t0, datetime.datetime.now(datetime.timezone.utc), err=f"{type(e).__name__}: {e}"[:300])
+        raise
+    _lf_span(tool, args, out, t0, datetime.datetime.now(datetime.timezone.utc))
+    return out
+
+
+def _raw_call(tool, args=None):
     d = _rpc("tools/call", {"name": tool, "arguments": args or {}})
     if "error" in d:
         return {"error": d["error"]}
