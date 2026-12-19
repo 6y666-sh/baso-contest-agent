@@ -38,6 +38,19 @@ python3 report.py                    # 수시로 토큰 보고
 - 시험: `python3 agent.py --dry` 는 행동 도구를 실행하지 않고 기록만 한다.
 - 로그: logs/<KST 날짜>.jsonl (type: observation·judgment·decision·authority·evaluation·token).
 
+## Langfuse 트레이스 (선택, 강의 15쪽)
+claude -p 한 번(담당 한 명의 작업 한 번)마다 Langfuse 에 trace 1개(`contest-<담당>`, session=점검 cycle)와
+generation 1개(모델·effort·입출력·토큰·비용·캐시·턴 수)가 남는다. LangChain 이 아니어서 CallbackHandler 대신 SDK v2 저수준 API 를 쓴다(`llm.py`).
+```bash
+pip install "langfuse<3"
+export LANGFUSE_PUBLIC_KEY='pk-lf-...'   # 파일에 쓰지 않음
+export LANGFUSE_SECRET_KEY='sk-lf-...'
+export LANGFUSE_HOST='https://langfuse.bluestar.games'   # 기본값
+export TEAM_ID='<팀 이름>'                                # 선택, Langfuse user_id
+```
+- 키가 없거나 langfuse 가 없거나 서버가 안 되면 기록만 건너뛰고 게임은 그대로 돈다(실패는 로그 evaluation/lesson, role=langfuse).
+- 게임 도구 호출 하나하나는 claude -p 안에서 일어나서 trace 에 안 보인다. 그건 기존 logs/*.jsonl 에 있다.
+
 ## 혼자 도는 원칙 (주인 12-18)
 - 대회 중엔 에이전트 밖의 도움(다른 스레드·사람·바깥 스크립트)이 없다. 판매·장비·인사·조사·관문·수리 모두 이 폴더 안에서 돈다.
 - 루프는 돈이 크게 나가는 결정을 하지 않는다(투자는 총괄+gate.py). 자동 작업이 3번 연달아 실패하면 멈추고 총괄을 깨운다.
