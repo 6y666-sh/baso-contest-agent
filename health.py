@@ -11,7 +11,7 @@ HEART = os.path.join(HERE, "heartbeat.json")
 BAK = os.path.join(HERE, "backup")
 MAX_FAILS = 3
 # 루프가 만들고 읽는 상태 파일: 깨지면 백업에서 되살리고, 백업도 없으면 비운다(다시 만들어짐)
-STATE_FILES = ["state.json", "health.json", "apsweep_state.json", "sellstate.json", "intel/competitors_latest.json"]
+STATE_FILES = ["state.json", "health.json", "apsweep_state.json", "sellstate.json", "intel/competitors_latest.json", "tunables.json", "doctor.json"]
 
 
 def _load():
@@ -34,15 +34,27 @@ def ok(task):
     _save(h)
 
 
+def err_sig(err):
+    """오류 묶음 키: 숫자·id 를 지운 앞 60자(같은 원인인지 보려고)."""
+    import re
+    return re.sub(r"\d+", "#", str(err))[:60]
+
+
 def fail(task, err, day=None):
-    """실패 1회 기록. 연속 MAX_FAILS 번이면 멈추고 True."""
+    """실패 1회 기록. 연속 MAX_FAILS 번이면 멈추고 True.
+    같은 오류로 다시 멈추면 멈춤 기간을 3일 → 6일 → 12일로 늘린다(주인 @실행 12-18: 실패·멈춤·재개 무한 반복 방지)."""
     h = _load()
     t = h["tasks"].setdefault(task, {"fails": 0})
     t["fails"] += 1; t["lastErr"] = str(err)[:300]; t["lastFail"] = time.time()
     stopped = False
     if t["fails"] >= MAX_FAILS and not t.get("disabledUntilDay"):
-        t["disabledUntilDay"] = (day or 0) + 3  # 3게임일 멈춤, 그 뒤 자동 재개
-        h["events"].append({"t": time.time(), "task": task, "event": "멈춤", "err": t["lastErr"]})
+        sig = err_sig(err)
+        st = t.setdefault("strikes", {})
+        st[sig] = st.get(sig, 0) + 1
+        days = min(12, 3 * 2 ** (st[sig] - 1))
+        t["disabledUntilDay"] = (day or 0) + days  # 멈춤 뒤 자동 재개
+        t["lastSig"] = sig
+        h["events"].append({"t": time.time(), "task": task, "event": f"멈춤 {days}일({st[sig]}번째 같은 오류)", "err": t["lastErr"]})
         stopped = True
     h["events"] = h["events"][-50:]
     _save(h)
@@ -71,9 +83,10 @@ def signals():
     h = _load(); out = []; sent = h.setdefault("signaled", {})
     for k, t in h["tasks"].items():
         u = t.get("disabledUntilDay")
-        if u and sent.get("task:" + k) != u:
+        key = "task:" + k + ":" + str(t.get("lastSig") or err_sig(t.get("lastErr", "")))
+        if u and not sent.get(key):  # 같은 작업·같은 오류는 총괄을 한 번만 깨움(주인 @실행 12-18)
             out.append(f"자동 작업 {k} 멈춤(연속 실패: {t.get('lastErr', '')[:80]})")
-            sent["task:" + k] = u
+            sent[key] = u
     for item, r in h.get("fill", {}).items():
         n = r.get("lowDays", 0)
         if n >= 3 and (n - 3) % 7 == 0 and sent.get("fill:" + item) != n:

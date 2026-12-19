@@ -5,7 +5,7 @@
 환경변수: SWEEP_HR=0 이면 인사 건너뜀, SWEEP_SURVEY=0 이면 조사 건너뜀."""
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import game, state, intel
+import game, state, intel, staffing
 
 RANGE = [[4000, 6000], [8000, 10000], [10000, 12000], [15000, 25000], [30000, 50000]]  # 직급별 급여 범위
 PATH = os.path.join(game.HERE, "apsweep_state.json")
@@ -43,8 +43,17 @@ def main():
                 r = game.call("update_employee", {"employeeId": e["id"], "promote": True, "salary": sal}, role="apsweep")
                 if not busy(r):
                     ap -= 1; payroll += sal - e["salary"]; used.append(f"승진 {e['name']}")
+        try:  # 부서 배치(주인 @실행 12-18): 필요 부서 최소 1명, 총괄 계획 목표 쪽으로 하루 2명까지(행동력 안 듦)
+            used += staffing.run(day, staff, ap)
+            staff = game.raw_call("get_staff"); emps = staff.get("staff", [])
+        except Exception as ex:
+            game.log({"type": "evaluation", "subtype": "lesson", "role": "staffing", "day": day, "note": f"부서 배치 실패: {str(ex)[:200]}"})
         depts = [e["dept"] for e in emps]
-        for c in sorted(staff.get("candidates", []), key=lambda c: -c["ability"]):  # H-1~3 채용
+        try:
+            short = staffing.short_depts(day, emps)  # 계획·필요 대비 모자란 부서(채용은 여기 먼저)
+        except Exception:
+            short = set()
+        for c in sorted(staff.get("candidates", []), key=lambda c: (c["dept"] not in short, -c["ability"])):  # H-1~3 채용, 모자란 부서 먼저
             if ap < 2:
                 break
             ok = None
@@ -52,8 +61,8 @@ def main():
                 ok = "H-3" if c["ability"] >= 85 and c["salary"] <= RANGE[c["rank"]][0] * 1.2 else None
             elif c["ability"] >= 85:
                 ok = "H-1"
-            elif c["ability"] >= 70 and c["dept"] not in depts:
-                ok = "H-2"
+            elif c["ability"] >= 70 and (c["dept"] not in depts or c["dept"] in short):
+                ok = "H-2"  # 없는 부서이거나 총괄 계획·필요 대비 모자란 부서
             if ok and payroll + c["salary"] <= cap:
                 r = game.call("hire", {"candidateId": c["id"], "dept": c["dept"]}, role="apsweep")
                 if "employed" in str(r):

@@ -6,6 +6,8 @@
 루프 프로세스가 죽음              | 상태 파일 점검·복구 → 다시 띄움(재시작 간격 점점 늘림: 10초→20→40→…최대 5분)
 루프가 멈춤(심장 박동 끊김)       | 총괄 점검 중엔 45분, 그 밖엔 10분 넘게 박동이 없으면 루프를 끄고 다시 띄움
 상태 파일이 깨짐(JSON 못 읽음)    | 백업에서 복구, 백업도 없으면 치워 두고 새로 만들게 함
+같은 원인으로 1시간 안에 또 죽음   | 최소 30분 쉬고 다시 띄움(주인 @실행 12-18)
+5분마다                          | 복구 담당(doctor.py): 판매 빠짐·오류 반복·재고 적체·현금 급감·작업 멈춤·비용 초과를 찾아 정해진 메뉴로 고침
 1시간에 재시작 4번 이상           | 진단 담당(Haiku, 도구 없음)에게 오류 기록을 보여 주고 정해진 메뉴에서 하나 고르게 함
                                  |   메뉴: restart / restore_state / reset_file(상태 파일 이름) / disable_task(daily|apsweep|agent, 3일) / wait(분) / none
                                  |   LLM 이 메뉴 밖 답을 내면 무시하고 기본(10분 쉬고 재시작)
@@ -29,6 +31,8 @@ HANG_DEFAULT = int(os.environ.get("REPAIR_HANG", "600"))
 CHECK_SEC = int(os.environ.get("REPAIR_CHECK", "30"))
 MENU = ("restart", "restore_state", "reset_file", "disable_task", "wait", "none")
 TASKS = ("daily", "apsweep", "agent")
+SAME_CAUSE_WAIT = 1800
+DOCTOR_EVERY = int(os.environ.get("DOCTOR_EVERY", "300"))
 
 
 def rlog(event, **kw):
@@ -131,6 +135,8 @@ def main():
         rlog("시작 전 상태 파일 복구", done=fixed)
     p = start_loop()
     restarts = []      # 최근 재시작 시각
+    last_sig = {}      # 직전 재시작 원인
+    last_doctor = 0
     backoff = 10
     last_files = time.time()
     try:
@@ -147,6 +153,13 @@ def main():
                 if hb and time.time() - hb.get("t", time.time()) > lim:
                     reason = f"심장 박동 {int(time.time() - hb['t'])}초 끊김(단계 {hb.get('where')})"
                     stop_loop(p)
+            if time.time() - last_doctor > DOCTOR_EVERY:
+                last_doctor = time.time()
+                try:  # 복구 담당(탐지·진단·정해진 수리). 따로 프로세스라 죽어도 수리 담당은 안 죽음
+                    subprocess.run([sys.executable, os.path.join(HERE, "doctor.py")], timeout=240, cwd=HERE,
+                                   stdout=open(os.path.join(HERE, "doctor.out"), "a"), stderr=subprocess.STDOUT)
+                except Exception as e:
+                    rlog("복구 담당 실행 실패", err=str(e)[:200])
             if time.time() - last_files > 300:
                 last_files = time.time()
                 fixed = health.check_files()
@@ -160,6 +173,11 @@ def main():
             now = time.time()
             restarts = [t for t in restarts if now - t < 3600] + [now]
             wait = backoff
+            sig = health.err_sig(reason + " " + tail(LOOP_OUT, 3)[-200:])
+            if p.returncode != 143 and sig == last_sig.get("v") and now - last_sig.get("t", 0) < 3600:
+                wait = max(wait, SAME_CAUSE_WAIT)  # 같은 원인으로 또 죽음: 최소 30분 쉬고 다시(주인 @실행 12-18)
+                rlog("같은 원인 반복", sig=sig, waitSec=wait)
+            last_sig.update(v=sig, t=now)
             if len(restarts) >= 4:
                 d = diagnose(reason)
                 wait = max(wait, apply(d, p))

@@ -5,3 +5,16 @@ intel/
 *.jsonl
 *state*.json
 .env
+# 실행 중 생기는 파일·백업·시험 파일
+.venv/
+*.out
+*.pid
+*.lock
+*.bak*
+*.orig
+backup/
+backup-premerge-*/
+/*.json
+chk.py
+tg.py
+t4.py
