@@ -1,0 +1,5 @@
+langfuse<3
+langchain>=1.0
+langchain-core>=1.0
+langchain-deepseek
+langgraph>=1.0
