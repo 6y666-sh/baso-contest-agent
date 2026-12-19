@@ -1,108 +1,148 @@
 #!/usr/bin/env python3
-"""LLM 호출: Claude Code 헤드리스(claude -p) + 토큰 측정(계획 11-4).
-로그인된 Claude Code 가 있는 컴퓨터에서 돌린다(API 키 불필요). 결과 JSON 의 usage·modelUsage 를 type=token 으로 기록."""
-import datetime, json, os, subprocess, sys, tempfile
+"""LLM 호출: DeepSeek(강사님 게이트웨이) + LangChain create_agent + Langfuse(SDK v2) 트레이스.
+강사님 예제(example_agent.py)와 같은 방식. 예전 claude -p 판과 run() 의 입력·돌려주는 값은 같아서 agent.py·repair.py 는 그대로 쓴다.
+
+환경변수 (키는 파일에 쓰지 않는다)
+    LLM_API_KEY            게이트웨이 API 키 (필수)
+    CLOUDFLARE_ACCOUNT_ID  게이트웨이 계정 ID (LLM_BASE_URL 이 없을 때 필수)
+    LLM_BASE_URL           (선택) 게이트웨이 주소를 통째로 바꿀 때
+    LLM_MODEL              (선택) 모든 담당 기본 모델, 기본 deepseek-v4.1-flash-1214
+    LLM_MODEL_CHIEF 등     (선택) 담당별 모델 (CHIEF·INVEST·DEAL·FINANCE·OPS·REPAIR)
+    LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_HOST   (선택) 없으면 트레이스만 건너뜀
+    TEAM_ID                (선택) Langfuse user_id
+"""
+import json, os, sys, types
 import game
 
-MODELS = {"chief": "claude-opus-5-5", "invest": "claude-sonnet-5-5", "deal": "claude-sonnet-5-5",
-          "finance": "claude-haiku-5-5", "ops": "claude-haiku-5-5", "repair": "claude-haiku-5-5"}
-EFFORT = {"chief": "high", "invest": "medium", "deal": "medium", "finance": "low", "ops": "low", "repair": "low"}
+# ── 호환 shim: 반드시 `langfuse` import 보다 먼저 (강사님 예제 그대로) ─────────────────
+# Langfuse v2 SDK 는 `langchain.callbacks.base`, `langchain.schema.*` 를 import 하는데 LangChain 1.x 에는 없다.
+import langchain_core.agents as _agents
+import langchain_core.callbacks.base as _cb
+import langchain_core.documents as _docs
+
+for _n in ("langchain.callbacks", "langchain.schema"):
+    sys.modules.setdefault(_n, types.ModuleType(_n))
+sys.modules["langchain.callbacks.base"] = _cb
+sys.modules["langchain.schema.agent"] = _agents
+sys.modules["langchain.schema.document"] = _docs
+# ──────────────────────────────────────────────────────────────────────────────
+
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
+from langchain_core.tools import StructuredTool
+from langchain_deepseek import ChatDeepSeek
+from langgraph.errors import GraphRecursionError
+
+ROLES = ("chief", "invest", "deal", "finance", "ops", "repair")
+_DEFAULT_MODEL = os.environ.get("LLM_MODEL", "deepseek-v4.1-flash-1214")
+MODELS = {r: os.environ.get(f"LLM_MODEL_{r.upper()}", _DEFAULT_MODEL) for r in ROLES}
 MAX_TURNS = {"chief": 25, "invest": 12, "deal": 10, "finance": 6, "ops": 10, "repair": 2}
-CLAUDE = os.environ.get("CLAUDE_BIN", "claude")
-TIMEOUT = int(os.environ.get("CLAUDE_TIMEOUT", "900"))
-
-# Langfuse(강의 15쪽, SDK v2 = langfuse<3). 이 에이전트는 LangChain 이 아니라 claude -p 를 부르므로
-# CallbackHandler 대신 저수준 SDK 로 claude -p 한 번 = trace 1개 + generation 1개를 남긴다.
-# 키(LANGFUSE_PUBLIC_KEY·LANGFUSE_SECRET_KEY)가 없거나 langfuse 가 없거나 서버가 안 되면 조용히 건너뛴다(게임은 계속).
-LANGFUSE_HOST = os.environ.get("LANGFUSE_HOST", "https://langfuse.bluestar.games")
+MAX_TOKENS = {"chief": 6000, "invest": 4000, "deal": 4000, "finance": 3000, "ops": 3000, "repair": 1500}  # 생각에도 토큰을 씀
+TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "300"))
 TEAM_ID = os.environ.get("TEAM_ID", "baso-contest-agent")
-_lf = None  # None=아직 안 봄, False=꺼짐
-
-
-def _langfuse():
-    global _lf
-    if _lf is None:
-        _lf = False
-        if os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY"):
-            try:
-                from langfuse import Langfuse
-                # 보내기는 뒤쪽 스레드가 하고, 끝날 때(atexit) 남은 것을 보낸다. 서버가 느려도 오래 붙잡지 않게 짧게.
-                _lf = Langfuse(host=LANGFUSE_HOST, timeout=5, max_retries=1)
-            except Exception as e:
-                game.log({"type": "evaluation", "subtype": "lesson", "role": "langfuse", "note": f"Langfuse 준비 실패: {e}"[:300]})
-    return _lf or None
-
-
-def _trace(role, system, prompt, r, t0, t1, cycle, dry, error=None):
-    lf = _langfuse()
-    if not lf:
-        return
-    try:
-        u = r.get("usage") or {}
-        out = r.get("structured_output") or r.get("result") or error or ""
-        tr = lf.trace(name=f"contest-{role}", user_id=TEAM_ID, session_id=cycle or None,
-                      tags=["contest", role] + (["dry"] if dry else []),
-                      input=prompt[:8000], output=out if isinstance(out, (dict, list)) else str(out)[:8000],
-                      metadata={"cycle": cycle, "dry": dry})
-        tr.generation(name="claude -p", model=MODELS[role], start_time=t0, end_time=t1,
-                      model_parameters={"effort": EFFORT[role], "max_turns": MAX_TURNS[role]},
-                      input=[{"role": "system", "content": system[:8000]}, {"role": "user", "content": prompt[:8000]}],
-                      output=out if isinstance(out, (dict, list)) else str(out)[:8000],
-                      usage={"input": u.get("input_tokens", 0), "output": u.get("output_tokens", 0), "unit": "TOKENS",
-                             "total_cost": r.get("total_cost_usd")},
-                      level="ERROR" if (error or r.get("is_error")) else "DEFAULT",
-                      status_message=error or (str(r.get("result"))[:300] if r.get("is_error") else None),
-                      metadata={"cacheRead": u.get("cache_read_input_tokens", 0),
-                                "cacheWrite": u.get("cache_creation_input_tokens", 0),
-                                "turns": r.get("num_turns"), "stop": r.get("stop_reason") or r.get("subtype"),
-                                "modelUsage": r.get("modelUsage")})
-    except Exception as e:  # 기록 실패가 게임을 멈추면 안 된다
-        game.log({"type": "evaluation", "subtype": "lesson", "role": "langfuse", "note": f"Langfuse 기록 실패: {e}"[:300]})
-
+os.environ.setdefault("LANGFUSE_HOST", "https://langfuse.bluestar.games")
 
 _tot = {"in": 0, "out": 0, "cr": 0, "cw": 0, "calls": 0, "costUsd": 0.0}
+_llm_cache = {}
+
+
+def _base_url():
+    return os.environ.get("LLM_BASE_URL") or (
+        "https://gateway.ai.cloudflare.com/v1/"
+        f"{os.environ['CLOUDFLARE_ACCOUNT_ID']}/my-tencent/custom-tencent")
+
+
+def _llm(role):
+    if role not in _llm_cache:
+        _llm_cache[role] = ChatDeepSeek(model=MODELS[role], api_key=os.environ["LLM_API_KEY"], api_base=_base_url(),
+                                        max_tokens=MAX_TOKENS[role], timeout=TIMEOUT, max_retries=2)
+    return _llm_cache[role]
+
+
+def _tools(role):
+    """policy.tools_for(담당) 를 LangChain 도구로. 호출은 policy.execute → 권한·관문·4단계 확인·로그가 예전과 같다."""
+    import policy
+    out = []
+    for t in policy.tools_for(role):
+        name = t["name"]
+
+        def fn(_name=name, **kw):
+            try:
+                res = policy.execute(role, _name, kw)
+            except Exception as e:
+                res = {"error": str(e)[:300]}
+            return json.dumps(res, ensure_ascii=False)[:8000]
+
+        schema = t.get("input_schema") or {"type": "object", "properties": {}}
+        out.append(StructuredTool.from_function(func=fn, name=name, description=t.get("description") or name,
+                                                args_schema=schema))
+    return out
+
+
+def _langfuse_handler(role, cycle, dry):
+    if not (os.environ.get("LANGFUSE_PUBLIC_KEY") and os.environ.get("LANGFUSE_SECRET_KEY")):
+        return None
+    try:
+        from langfuse.callback import CallbackHandler
+        return CallbackHandler(user_id=TEAM_ID, session_id=cycle or None, trace_name=f"contest-{role}",
+                               tags=["contest", role] + (["dry"] if dry else []), timeout=5, max_retries=1)
+    except Exception as e:  # 트레이스 실패가 게임을 멈추면 안 된다
+        game.log({"type": "evaluation", "subtype": "lesson", "role": "langfuse", "note": f"Langfuse 준비 실패: {e}"[:300]})
+        return None
+
+
+def _text(m):
+    c = m.content
+    if isinstance(c, str):
+        return c
+    return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in c or [])
 
 
 def run(role, system, prompt, json_schema=None, cycle=None, dry=False):
-    """claude -p 한 번 = 담당 한 명의 작업 한 번. 도구 루프는 Claude Code 가 돌리고, 도구는 mcp_proxy 만 보인다."""
-    work = tempfile.mkdtemp(prefix=f"cc-{role}-")  # 빈 작업 폴더: CLAUDE.md 등 자동 로드 방지
-    cfg = {"mcpServers": {"baso": {"command": sys.executable,
-                                   "args": [os.path.join(game.HERE, "mcp_proxy.py")],
-                                   "env": {"AGENT_ROLE": role, "AGENT_CYCLE": cycle or "",
-                                           "AGENT_DRY": "1" if dry else "0",
-                                           "BASO_MCP_URL": os.environ.get("BASO_MCP_URL", ""),
-                                           "PATH": os.environ.get("PATH", "")}}}}
-    cfg_path = os.path.join(work, "mcp.json")
-    json.dump(cfg, open(cfg_path, "w"))
-    cmd = [CLAUDE, "-p", prompt, "--output-format", "json", "--model", MODELS[role], "--effort", EFFORT[role],
-           "--system-prompt", system, "--mcp-config", cfg_path, "--strict-mcp-config",
-           "--tools", "", "--allowedTools", "mcp__baso", "--max-turns", str(MAX_TURNS[role]),
-           "--no-session-persistence", "--disable-slash-commands", "--setting-sources", ""]
-    if json_schema:
-        cmd += ["--json-schema", json.dumps(json_schema)]
-    t0 = datetime.datetime.now(datetime.timezone.utc)
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=work, timeout=TIMEOUT)
-    t1 = datetime.datetime.now(datetime.timezone.utc)
+    """담당 한 명의 작업 한 번. 돌려주는 값은 예전 claude -p JSON 과 같은 키(result, structured_output, usage, is_error ...)."""
+    import policy
+    policy.DRY = bool(dry) or os.environ.get("AGENT_DRY") == "1"  # 예전엔 mcp_proxy 하위 프로세스가 환경변수로 받던 값
+    handler = _langfuse_handler(role, cycle, dry)
+    kw = {"response_format": ToolStrategy(json_schema)} if json_schema else {}
+    msgs, err, structured = [], None, None
     try:
-        r = json.loads(p.stdout)
-    except Exception:
-        game.log({"type": "evaluation", "subtype": "lesson", "role": role,
-                  "note": f"claude -p 출력 해석 실패: {p.stdout[-300:]} {p.stderr[-300:]}"})
-        _trace(role, system, prompt, {}, t0, t1, cycle, dry, error="claude -p 출력 해석 실패")
-        return {"result": "", "error": "parse"}
-    _trace(role, system, prompt, r, t0, t1, cycle, dry)
-    u = r.get("usage") or {}
-    rec = {"type": "token", "role": role, "model": MODELS[role], "in": u.get("input_tokens", 0),
-           "out": u.get("output_tokens", 0), "cacheRead": u.get("cache_read_input_tokens", 0),
-           "cacheWrite": u.get("cache_creation_input_tokens", 0), "turns": r.get("num_turns"),
-           "costUsd": r.get("total_cost_usd"), "modelUsage": r.get("modelUsage"),
-           "isError": r.get("is_error"), "stop": r.get("stop_reason") or r.get("subtype")}
-    game.log(rec)
-    for k, kk in (("in", "in"), ("out", "out"), ("cr", "cacheRead"), ("cw", "cacheWrite")):
-        _tot[k] += rec[kk] or 0
-    _tot["calls"] += 1; _tot["costUsd"] += rec["costUsd"] or 0
-    if r.get("is_error"):
-        game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": f"claude -p 오류: {str(r.get('result'))[:300]}"})
+        agent = create_agent(_llm(role), _tools(role), system_prompt=system, **kw)
+        out = agent.invoke({"messages": [{"role": "user", "content": prompt}]},
+                           config={"callbacks": [handler] if handler else [],
+                                   "recursion_limit": MAX_TURNS[role] * 2 + 3,
+                                   "run_name": f"contest-{role}"})
+        msgs = out.get("messages", [])
+        structured = out.get("structured_response")
+    except GraphRecursionError:
+        err = f"최대 턴({MAX_TURNS[role]}) 초과"
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"[:500]
+    finally:
+        if handler:
+            try:
+                handler.flush()
+            except Exception:
+                pass
+
+    ais = [m for m in msgs if getattr(m, "type", "") == "ai"]
+    u_in = sum((getattr(m, "usage_metadata", None) or {}).get("input_tokens", 0) for m in ais)
+    u_out = sum((getattr(m, "usage_metadata", None) or {}).get("output_tokens", 0) for m in ais)
+    u_cr = sum(((getattr(m, "usage_metadata", None) or {}).get("input_token_details") or {}).get("cache_read", 0) for m in ais)
+    result = _text(ais[-1]) if ais else ""
+    if structured is not None and not result:
+        result = json.dumps(structured, ensure_ascii=False)
+    r = {"result": result if not err else (result or err), "structured_output": structured,
+         "usage": {"input_tokens": u_in, "output_tokens": u_out, "cache_read_input_tokens": u_cr,
+                   "cache_creation_input_tokens": 0},
+         "num_turns": len(ais), "total_cost_usd": 0.0, "modelUsage": {MODELS[role]: {"in": u_in, "out": u_out}},
+         "is_error": bool(err), "stop_reason": "error" if err else "end_turn"}
+
+    game.log({"type": "token", "role": role, "model": MODELS[role], "in": u_in, "out": u_out, "cacheRead": u_cr,
+              "cacheWrite": 0, "turns": r["num_turns"], "costUsd": 0.0, "modelUsage": r["modelUsage"],
+              "isError": r["is_error"], "stop": r["stop_reason"]})
+    _tot["in"] += u_in; _tot["out"] += u_out; _tot["cr"] += u_cr; _tot["calls"] += 1
+    if err:
+        game.log({"type": "evaluation", "subtype": "lesson", "role": role, "note": f"LLM 오류: {err[:300]}"})
     return r
 
 

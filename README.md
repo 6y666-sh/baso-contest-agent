@@ -1,7 +1,7 @@
 # 본대회 에이전트 (12/19 10:00~17:00 KST)
 
 설계: 본대회 7시간 필승 전략 문서 11장. 총괄 1(Opus 5.5) + 담당 4(투자·대외 Sonnet 5.5, 재무·운영 Haiku 5.5) + 자동 루프(LLM 없음).
-LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, 로그인된 Claude Code 가 있는 컴퓨터에서 실행.
+LLM 은 DeepSeek(`deepseek-v4.1-flash-1214`, 강사님 Cloudflare 게이트웨이)를 LangChain `create_agent` 로 부른다(12-19 교체, 강사님 example_agent.py 방식). 담당별 모델은 `LLM_MODEL_CHIEF` 같은 환경변수로 바꿀 수 있다.
 
 ## 파일
 | 파일 | 역할 |
@@ -11,8 +11,8 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 | state.py | 단기 기억 state.json(현금·30일 예측·시설 손익·대출·이상 신호) |
 | loop.py | 매 게임일 상태 갱신, 이상 신호나 정기 시각에 agent.py 실행 |
 | agent.py | 총괄 점검 1회: 담당 제안(JSON, --json-schema) → 총괄 결정·실행 |
-| llm.py | `claude -p` 호출(모델·effort·우리 프롬프트로 교체, 내장 도구 끔) + usage·modelUsage 토큰 로그 |
-| mcp_proxy.py | 헤드리스 Claude 가 보는 유일한 도구 서버(stdio MCP). 담당별 도구만 노출, 호출은 policy.execute |
+| llm.py | DeepSeek + LangChain create_agent 호출. 도구는 policy.tools_for/execute 를 그대로 감쌈, JSON 제안은 response_format. 토큰 로그 + Langfuse CallbackHandler |
+| mcp_proxy.py | (claude -p 시절 도구 서버, 지금은 안 씀) |
 | policy.py | 담당 프롬프트·도구 권한·실행 규칙·제안 JSON 스키마 |
 | day1.py | 첫날 스캔: 빈 매장지 품질×시세 순위, 공급 0 진료과, 인력난 직군 |
 | report.py | 토큰 보고: 점검당·담당별·캐시 비율·토큰 100만 개당 기업 가치 증가(원) |
@@ -26,7 +26,10 @@ LLM 은 Claude Code 헤드리스(`claude -p`)로 부른다. API 키 불필요, �
 ## 대회 당일 순서
 ```bash
 export BASO_MCP_URL='https://cap.bluestar.games/mcp?token=<대회 회사 lnk_ 토큰>'   # 파일에 쓰지 않음
-claude --version   # Claude Code 로그인 확인(claude 실행 후 /login)
+pip install "langfuse<3" langchain langchain-deepseek
+export LLM_API_KEY='<게이트웨이 키>'                 # 파일에 쓰지 않음
+export CLOUDFLARE_ACCOUNT_ID='<계정 ID>'
+export LANGFUSE_PUBLIC_KEY='pk-lf-...' LANGFUSE_SECRET_KEY='sk-lf-...'   # 선택
 rm -f state.json                     # 연습 상태 지우기
 export CONTEST_DAYS=210              # 대회 길이(게임일). 연습 시즌에선 빼면 시즌 남은 일수 사용
 python3 day1.py                      # 10:00 직후, 1~2분
@@ -39,17 +42,15 @@ python3 report.py                    # 수시로 토큰 보고
 - 로그: logs/<KST 날짜>.jsonl (type: observation·judgment·decision·authority·evaluation·token).
 
 ## Langfuse 트레이스 (선택, 강의 15쪽)
-claude -p 한 번(담당 한 명의 작업 한 번)마다 Langfuse 에 trace 1개(`contest-<담당>`, session=점검 cycle)와
-generation 1개(모델·effort·입출력·토큰·비용·캐시·턴 수)가 남는다. LangChain 이 아니어서 CallbackHandler 대신 SDK v2 저수준 API 를 쓴다(`llm.py`).
+담당 한 명의 작업 한 번마다 Langfuse 에 trace 1개(`contest-<담당>`, session=점검 cycle)가 남고, 그 안에 LLM 호출·도구 호출이 단계별로 보인다.
+강사님 예제처럼 CallbackHandler 를 invoke config 의 callbacks 로 넘긴다(맨 위 호환 shim 포함, `llm.py`).
 ```bash
-pip install "langfuse<3"
 export LANGFUSE_PUBLIC_KEY='pk-lf-...'   # 파일에 쓰지 않음
 export LANGFUSE_SECRET_KEY='sk-lf-...'
 export LANGFUSE_HOST='https://langfuse.bluestar.games'   # 기본값
 export TEAM_ID='<팀 이름>'                                # 선택, Langfuse user_id
 ```
 - 키가 없거나 langfuse 가 없거나 서버가 안 되면 기록만 건너뛰고 게임은 그대로 돈다(실패는 로그 evaluation/lesson, role=langfuse).
-- 게임 도구 호출 하나하나는 claude -p 안에서 일어나서 trace 에 안 보인다. 그건 기존 logs/*.jsonl 에 있다.
 
 ## 혼자 도는 원칙 (주인 12-18)
 - 대회 중엔 에이전트 밖의 도움(다른 스레드·사람·바깥 스크립트)이 없다. 판매·장비·인사·조사·관문·수리 모두 이 폴더 안에서 돈다.
